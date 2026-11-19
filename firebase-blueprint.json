@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "Expense": {
+      "title": "Expense",
+      "description": "A personal expense transaction logged via UPI Pay & Auto-Log or manual Cash/Card/Bank entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent user document."
+        },
+        "title": {
+          "type": "string",
+          "description": "Payee name, merchant, or expense description (1-120 chars)."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Positive expense amount in INR."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "FOOD",
+            "GROCERIES",
+            "TRANSPORT",
+            "SHOPPING",
+            "BILLS",
+            "ENTERTAINMENT",
+            "HEALTH",
+            "TRANSFER",
+            "OTHER"
+          ],
+          "description": "Expense category identifier."
+        },
+        "paymentSource": {
+          "type": "string",
+          "enum": [
+            "CASH",
+            "GPAY",
+            "NAVI",
+            "PHONEPE",
+            "PAYTM",
+            "BHIM",
+            "UPI_OTHER",
+            "CARD",
+            "BANK_TRANSFER"
+          ],
+          "description": "Payment method or UPI app used for the transaction."
+        },
+        "upiId": {
+          "type": "string",
+          "description": "Optional payee UPI VPA (e.g., merchant@okicici)."
+        },
+        "upiTxnRef": {
+          "type": "string",
+          "description": "Optional UPI transaction ID or reference returned by the UPI app."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note for the expense."
+        },
+        "occurredAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the expense occurred (supports back-dating cash spends)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amount",
+        "category",
+        "paymentSource",
+        "occurredAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CategoryBudget": {
+      "title": "CategoryBudget",
+      "description": "Monthly spending cap and overspend alert threshold for an expense category or overall spending.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent user document."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "OVERALL",
+            "FOOD",
+            "GROCERIES",
+            "TRANSPORT",
+            "SHOPPING",
+            "BILLS",
+            "ENTERTAINMENT",
+            "HEALTH",
+            "TRANSFER",
+            "OTHER"
+          ],
+          "description": "Category key or OVERALL for total monthly budget."
+        },
+        "monthlyLimit": {
+          "type": "number",
+          "description": "Positive monthly budget cap in INR."
+        },
+        "alertThresholdPercent": {
+          "type": "integer",
+          "description": "Percentage threshold (10-100) for early warning alerts (default 80)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when budget was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when budget was updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "monthlyLimit",
+        "alertThresholdPercent",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": {
+        "$ref": "#/entities/Expense"
+      },
+      "description": "User-isolated expense ledger entries."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": {
+        "$ref": "#/entities/CategoryBudget"
+      },
+      "description": "User-isolated monthly category and overall spending budgets."
+    }
+  }
+}

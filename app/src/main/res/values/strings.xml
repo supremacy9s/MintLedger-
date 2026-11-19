@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">MintLedger</string>
+    <string name="tagline">Smart UPI &amp; Cash Expense Tracker</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="sign_out">Sign out</string>
+    <string name="nav_home">Ledger</string>
+    <string name="nav_analytics">Analytics</string>
+    <string name="nav_budgets">Budgets</string>
+    <string name="action_add_cash_manual">Add Cash / Manual</string>
+    <string name="action_pay_upi">Pay via UPI</string>
+    <string name="currency_symbol">₹</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

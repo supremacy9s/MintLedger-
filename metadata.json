@@ -1,0 +1,6 @@
+{
+  "name": "MintLedger",
+  "description": "Personal expense tracker with Weekly, Monthly, and Yearly analytics, UPI Pay & Auto-Log (GPay, Navi), manual cash entry, category budgets with overspend alerts, and Google Sign-In cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

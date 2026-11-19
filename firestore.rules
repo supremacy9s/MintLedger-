@@ -1,0 +1,177 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in [
+        'FOOD',
+        'GROCERIES',
+        'TRANSPORT',
+        'SHOPPING',
+        'BILLS',
+        'ENTERTAINMENT',
+        'HEALTH',
+        'TRANSFER',
+        'OTHER'
+      ];
+    }
+
+    function isValidBudgetCategory(cat) {
+      return cat == 'OVERALL' || isValidCategory(cat);
+    }
+
+    function isValidPaymentSource(source) {
+      return source is string && source in [
+        'CASH',
+        'GPAY',
+        'NAVI',
+        'PHONEPE',
+        'PAYTM',
+        'BHIM',
+        'UPI_OTHER',
+        'CARD',
+        'BANK_TRANSFER'
+      ];
+    }
+
+    function isValidExpense(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+             isValidCategory(data.category) &&
+             isValidPaymentSource(data.paymentSource) &&
+             data.occurredAt is int && data.occurredAt > 0 &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+             (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 100)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCategoryBudget(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidBudgetCategory(data.category) &&
+             data.monthlyLimit is number && data.monthlyLimit > 0 && data.monthlyLimit <= 100000000 &&
+             data.alertThresholdPercent is int && data.alertThresholdPercent >= 10 && data.alertThresholdPercent <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/expenses/{expenseId} {
+      allow get: if isOwner(userId) && isValidId(expenseId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'title',
+                         'amount',
+                         'category',
+                         'paymentSource',
+                         'occurredAt',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'title',
+                         'amount',
+                         'category',
+                         'paymentSource',
+                         'upiId',
+                         'upiTxnRef',
+                         'note',
+                         'occurredAt',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidExpense(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       isValidExpense(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title',
+                         'amount',
+                         'category',
+                         'paymentSource',
+                         'upiId',
+                         'upiTxnRef',
+                         'note',
+                         'occurredAt',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(expenseId);
+    }
+
+    match /users/{userId}/budgets/{budgetId} {
+      allow get: if isOwner(userId) && isValidId(budgetId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(budgetId) &&
+                       incoming().userId == userId &&
+                       incoming().category == budgetId &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'category',
+                         'monthlyLimit',
+                         'alertThresholdPercent',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'category',
+                         'monthlyLimit',
+                         'alertThresholdPercent',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidCategoryBudget(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(budgetId) &&
+                       isValidCategoryBudget(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().category == existing().category &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'monthlyLimit',
+                         'alertThresholdPercent',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(budgetId);
+    }
+  }
+}
