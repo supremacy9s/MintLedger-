@@ -5,16 +5,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.data.FirestoreExpenseRepository
-import com.example.ui.AuthScreen
+import com.example.data.local.LOCAL_USER_ID
+import com.example.data.local.MintLedgerDatabase
+import com.example.data.local.RoomExpenseRepository
 import com.example.ui.MainAppShell
 import com.example.ui.theme.MintLedgerTheme
 import com.example.viewmodel.ExpenseTrackerViewModel
@@ -53,35 +64,63 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val currentUser by auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var hasAttemptedSilentAuth by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (!hasAttemptedSilentAuth && auth.currentUser == null) {
+            hasAttemptedSilentAuth = true
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { },
+                onUnauthenticated = { },
+                scope = scope
+            )
+        }
+    }
+
     val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { })
-    } else {
-        key(user.uid) {
-            val viewModel: ExpenseTrackerViewModel = viewModel(
-                key = user.uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
+    val sessionKey = user?.uid ?: LOCAL_USER_ID
+
+    key(sessionKey) {
+        val viewModel: ExpenseTrackerViewModel = viewModel(
+            key = sessionKey,
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    val localDao = MintLedgerDatabase.getInstance(app).localLedgerDao()
+                    if (user != null) {
                         val databaseId = app.getString(R.string.firestore_database_id)
                         val db = FirebaseFirestore.getInstance(databaseId)
                         ExpenseTrackerViewModel(
                             repository = FirestoreExpenseRepository(db),
-                            currentUserId = user.uid
+                            currentUserId = user.uid,
+                            localSyncDao = localDao
+                        )
+                    } else {
+                        ExpenseTrackerViewModel(
+                            repository = RoomExpenseRepository(localDao),
+                            currentUserId = LOCAL_USER_ID,
+                            localSyncDao = null
                         )
                     }
                 }
-            )
-            MainAppShell(
-                viewModel = viewModel,
-                userEmail = user.email,
-                userDisplayName = user.displayName,
-                onSignedOut = { }
-            )
-        }
+            }
+        )
+        MainAppShell(
+            viewModel = viewModel,
+            isSignedIn = user != null,
+            userEmail = user?.email,
+            userDisplayName = user?.displayName,
+            onSignedOut = { }
+        )
     }
 }

@@ -4,7 +4,11 @@ import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ExpenseRepository
 import com.example.data.FirestoreExpenseRepository
+import com.example.data.LocalToCloudSync
+import com.example.data.local.LOCAL_USER_ID
+import com.example.data.local.LocalLedgerDao
 import com.example.model.AnalyticsPeriod
 import com.example.model.AnalyticsSummary
 import com.example.model.BudgetAlertStatus
@@ -23,16 +27,16 @@ import com.example.util.Formatters
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -48,8 +52,9 @@ data class AmbiguousUpiPrompt(
 )
 
 class ExpenseTrackerViewModel(
-    private val repository: FirestoreExpenseRepository,
-    private val currentUserId: String
+    private val repository: ExpenseRepository,
+    private val currentUserId: String,
+    private val localSyncDao: LocalLedgerDao? = null
 ) : ViewModel() {
 
     val expensesState: StateFlow<UiState<List<Expense>>> = repository.observeExpenses(currentUserId)
@@ -101,8 +106,39 @@ class ExpenseTrackerViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
-    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+    private val _snackbarChannel = Channel<String>(Channel.BUFFERED)
+    val snackbarEvents: Flow<String> = _snackbarChannel.receiveAsFlow()
+
+    init {
+        if (currentUserId != LOCAL_USER_ID && localSyncDao != null && repository is FirestoreExpenseRepository) {
+            viewModelScope.launch {
+                val summary = LocalToCloudSync.syncPendingRecords(
+                    uid = currentUserId,
+                    dao = localSyncDao,
+                    firestoreRepo = repository
+                )
+                if (summary.totalSynced > 0 && summary.failedCount == 0) {
+                    val parts = buildList {
+                        if (summary.syncedExpenses > 0) {
+                            add("${summary.syncedExpenses} expense${if (summary.syncedExpenses == 1) "" else "s"}")
+                        }
+                        if (summary.syncedBudgets > 0) {
+                            add("${summary.syncedBudgets} budget${if (summary.syncedBudgets == 1) "" else "s"}")
+                        }
+                    }.joinToString(" & ")
+                    _snackbarChannel.trySend("Synced $parts to your Google account")
+                } else if (summary.totalSynced > 0 && summary.failedCount > 0) {
+                    _snackbarChannel.trySend(
+                        "Synced ${summary.totalSynced} local item(s); ${summary.failedCount} could not sync yet"
+                    )
+                } else if (summary.failedCount > 0) {
+                    _snackbarChannel.trySend(
+                        "Could not sync ${summary.failedCount} local item(s) to cloud yet"
+                    )
+                }
+            }
+        }
+    }
 
     val analyticsSummary: StateFlow<AnalyticsSummary?> = combine(
         expensesState,
@@ -213,10 +249,10 @@ class ExpenseTrackerViewModel(
                 if (existingId.isNullOrBlank()) {
                     emitPostSaveMessage(expense)
                 } else {
-                    _snackbarEvents.tryEmit("Expense updated")
+                    _snackbarChannel.trySend("Expense updated")
                 }
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save expense")
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to save expense")
             }
         }
     }
@@ -228,9 +264,9 @@ class ExpenseTrackerViewModel(
             _isSaving.value = false
             result.onSuccess {
                 onComplete()
-                _snackbarEvents.tryEmit("Expense deleted")
+                _snackbarChannel.trySend("Expense deleted")
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to delete expense")
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to delete expense")
             }
         }
     }
@@ -258,7 +294,7 @@ class ExpenseTrackerViewModel(
                 logUpiPayment(draft, outcome.txnId ?: outcome.txnRef ?: draft.txnRef)
             }
             is UpiPaymentOutcome.Failed -> {
-                _snackbarEvents.tryEmit(outcome.reason)
+                _snackbarChannel.trySend(outcome.reason)
             }
             is UpiPaymentOutcome.Ambiguous -> {
                 _ambiguousUpiPrompt.value = AmbiguousUpiPrompt(draft = draft, message = outcome.message)
@@ -295,7 +331,9 @@ class ExpenseTrackerViewModel(
             res.onSuccess {
                 emitPostSaveMessage(expense)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Payment succeeded, but cloud save failed")
+                _snackbarChannel.trySend(
+                    err.localizedMessage ?: "Payment succeeded, but saving the expense failed"
+                )
             }
         }
     }
@@ -319,9 +357,9 @@ class ExpenseTrackerViewModel(
             _isSaving.value = false
             res.onSuccess {
                 onComplete()
-                _snackbarEvents.tryEmit("Budget saved")
+                _snackbarChannel.trySend("Budget saved")
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save budget")
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to save budget")
             }
         }
     }
@@ -333,9 +371,9 @@ class ExpenseTrackerViewModel(
             _isSaving.value = false
             res.onSuccess {
                 onComplete()
-                _snackbarEvents.tryEmit("Budget removed")
+                _snackbarChannel.trySend("Budget removed")
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to remove budget")
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to remove budget")
             }
         }
     }
@@ -362,7 +400,7 @@ class ExpenseTrackerViewModel(
             else ->
                 "Logged $formattedAmt via $sourceLabel"
         }
-        _snackbarEvents.tryEmit(msg)
+        _snackbarChannel.trySend(msg)
     }
 
     private companion object {

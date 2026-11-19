@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
@@ -30,11 +31,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +81,7 @@ import com.example.ui.components.AmbiguousUpiConfirmationDialog
 import com.example.ui.components.BudgetEditDialog
 import com.example.ui.components.DeviceUpiStatusDialog
 import com.example.ui.components.ManualExpenseSheet
+import com.example.ui.components.OptionalSignInDialog
 import com.example.ui.components.UpiPaySheet
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.BudgetsScreen
@@ -99,6 +103,7 @@ enum class AppTab(
 @Composable
 fun MainAppShell(
     viewModel: ExpenseTrackerViewModel,
+    isSignedIn: Boolean,
     userEmail: String?,
     userDisplayName: String?,
     onSignedOut: () -> Unit
@@ -123,6 +128,7 @@ fun MainAppShell(
     var activeTab by remember { mutableStateOf(AppTab.LEDGER) }
     var showAccountMenu by remember { mutableStateOf(false) }
     var showDeviceStatusDialog by remember { mutableStateOf(false) }
+    var showSignInDialog by remember { mutableStateOf(false) }
 
     // Modal sheets & dialogs state
     var showManualSheet by remember { mutableStateOf(false) }
@@ -169,7 +175,11 @@ fun MainAppShell(
                             )
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                color = if (isSignedIn) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                                }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -177,21 +187,46 @@ fun MainAppShell(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudDone,
-                                        contentDescription = "Cloud synced",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        imageVector = if (isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.PhoneAndroid,
+                                        contentDescription = if (isSignedIn) "Cloud synced" else "Local only",
+                                        tint = if (isSignedIn) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "Synced",
+                                        text = if (isSignedIn) {
+                                            stringResource(R.string.cloud_synced_badge)
+                                        } else {
+                                            stringResource(R.string.local_only_badge)
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        color = if (isSignedIn) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        }
                                     )
                                 }
                             }
                         }
                     },
                     actions = {
+                        if (!isSignedIn) {
+                            FilledTonalButton(
+                                onClick = { showSignInDialog = true },
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .testTag("topbar_sign_in_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.sign_in_short),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
                         Box {
                             IconButton(
                                 onClick = { showAccountMenu = true },
@@ -201,13 +236,23 @@ fun MainAppShell(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                        .background(
+                                            if (isSignedIn) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            }
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Person,
                                         contentDescription = "Account menu",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        tint = if (isSignedIn) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -219,23 +264,51 @@ fun MainAppShell(
                                 Column(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 ) {
-                                    if (!userDisplayName.isNullOrBlank()) {
+                                    if (isSignedIn) {
+                                        if (!userDisplayName.isNullOrBlank()) {
+                                            Text(
+                                                text = userDisplayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (!userEmail.isNullOrBlank()) {
+                                            Text(
+                                                text = userEmail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else {
                                         Text(
-                                            text = userDisplayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = "Local Mode",
+                                            style = MaterialTheme.typography.titleSmall
                                         )
-                                    }
-                                    if (!userEmail.isNullOrBlank()) {
                                         Text(
-                                            text = userEmail,
+                                            text = "Saved on this device",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                }
+                                if (!isSignedIn) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sign_in_with_google)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Login,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showAccountMenu = false
+                                            showSignInDialog = true
+                                        },
+                                        modifier = Modifier.testTag("menu_sign_in_item")
+                                    )
                                 }
                                 DropdownMenuItem(
                                     text = { Text("UPI & Device Status") },
@@ -251,24 +324,26 @@ fun MainAppShell(
                                     },
                                     modifier = Modifier.testTag("device_status_menu_item")
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.sign_out)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    onClick = {
-                                        showAccountMenu = false
-                                        signOutUser(
-                                            credentialManager = credentialManager,
-                                            scope = scope,
-                                            onSignOutComplete = onSignedOut
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("sign_out_menu_item")
-                                )
+                                if (isSignedIn) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sign_out)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showAccountMenu = false
+                                            signOutUser(
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                onSignOutComplete = onSignedOut
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("sign_out_menu_item")
+                                    )
+                                }
                             }
                         }
                     }
@@ -522,9 +597,17 @@ fun MainAppShell(
         DeviceUpiStatusDialog(
             appVersion = BuildConfig.VERSION_NAME,
             packageId = BuildConfig.APPLICATION_ID,
+            isSignedIn = isSignedIn,
             userEmail = userEmail,
             installedApps = installedUpiApps,
             onDismiss = { showDeviceStatusDialog = false }
+        )
+    }
+
+    if (showSignInDialog && !isSignedIn) {
+        OptionalSignInDialog(
+            onDismiss = { showSignInDialog = false },
+            onSignedIn = { showSignInDialog = false }
         )
     }
 }

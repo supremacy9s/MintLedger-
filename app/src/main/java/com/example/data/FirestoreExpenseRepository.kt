@@ -27,7 +27,7 @@ import kotlinx.coroutines.tasks.await
 class FirestoreExpenseRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : ExpenseRepository {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -41,7 +41,7 @@ class FirestoreExpenseRepository(
         return uid
     }
 
-    fun observeExpenses(userId: String): Flow<List<Expense>> = flow {
+    override fun observeExpenses(userId: String): Flow<List<Expense>> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank" }
         val path = "users/$userId/expenses"
         emitAll(
@@ -68,7 +68,7 @@ class FirestoreExpenseRepository(
         )
     }
 
-    fun observeBudgets(userId: String): Flow<List<CategoryBudget>> = flow {
+    override fun observeBudgets(userId: String): Flow<List<CategoryBudget>> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank" }
         val path = "users/$userId/budgets"
         emitAll(
@@ -94,7 +94,7 @@ class FirestoreExpenseRepository(
         )
     }
 
-    suspend fun addExpense(userId: String, expense: Expense): Result<String> {
+    override suspend fun addExpense(userId: String, expense: Expense): Result<String> {
         var docPath = "users/$userId/expenses"
         return try {
             val uid = requireAuthorizedUid(userId)
@@ -141,7 +141,7 @@ class FirestoreExpenseRepository(
         }
     }
 
-    suspend fun updateExpense(userId: String, expenseId: String, updated: Expense): Result<Unit> {
+    override suspend fun updateExpense(userId: String, expenseId: String, updated: Expense): Result<Unit> {
         var docPath = "users/$userId/expenses/$expenseId"
         return try {
             val uid = requireAuthorizedUid(userId)
@@ -185,7 +185,7 @@ class FirestoreExpenseRepository(
         }
     }
 
-    suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
+    override suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
         var docPath = "users/$userId/expenses/$expenseId"
         return try {
             val uid = requireAuthorizedUid(userId)
@@ -202,7 +202,7 @@ class FirestoreExpenseRepository(
         }
     }
 
-    suspend fun saveBudget(
+    override suspend fun saveBudget(
         userId: String,
         categoryKey: String,
         monthlyLimit: Double,
@@ -253,7 +253,7 @@ class FirestoreExpenseRepository(
         }
     }
 
-    suspend fun deleteBudget(userId: String, categoryKey: String): Result<Unit> {
+    override suspend fun deleteBudget(userId: String, categoryKey: String): Result<Unit> {
         var docPath = "users/$userId/budgets/$categoryKey"
         return try {
             val uid = requireAuthorizedUid(userId)
@@ -267,6 +267,89 @@ class FirestoreExpenseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertSyncedExpense(userId: String, expenseId: String, expense: Expense): Result<Unit> {
+        var docPath = "users/$userId/expenses/$expenseId"
+        return try {
+            val uid = requireAuthorizedUid(userId)
+            require(expenseId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) {
+                "Synced expense ID is invalid for Firestore."
+            }
+            val docRef = db.collection("users").document(uid).collection("expenses").document(expenseId)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                updateExpense(uid, expenseId, expense)
+            } else {
+                val cleanTitle = expense.title.trim().take(120)
+                require(cleanTitle.isNotEmpty()) { "Title must not be empty." }
+                require(expense.amount > 0.0 && expense.amount <= 100_000_000.0) {
+                    "Amount must be greater than zero."
+                }
+                require(expense.occurredAt > 0L) { "Expense timestamp must be positive." }
+                val payload = buildMap<String, Any> {
+                    put("userId", uid)
+                    put("title", cleanTitle)
+                    put("amount", expense.amount)
+                    put("category", ExpenseCategory.fromRaw(expense.category).name)
+                    put("paymentSource", PaymentSource.fromRaw(expense.paymentSource).name)
+                    put("occurredAt", expense.occurredAt)
+                    expense.upiId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        put("upiId", it.take(100))
+                    }
+                    expense.upiTxnRef?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        put("upiTxnRef", it.take(100))
+                    }
+                    expense.note?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        put("note", it.take(300))
+                    }
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                docRef.set(payload).await()
+                Result.success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertSyncedBudget(
+        userId: String,
+        categoryKey: String,
+        monthlyLimit: Double,
+        alertThresholdPercent: Long
+    ): Result<Unit> {
+        var docPath = "users/$userId/budgets/$categoryKey"
+        return try {
+            val uid = requireAuthorizedUid(userId)
+            val validCategory = if (categoryKey == CategoryBudget.BUDGET_OVERALL_KEY) {
+                CategoryBudget.BUDGET_OVERALL_KEY
+            } else {
+                ExpenseCategory.fromRaw(categoryKey).name
+            }
+            val docRef = db.collection("users").document(uid)
+                .collection("budgets").document(validCategory)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            val existingCreatedAt = if (existing.exists()) existing.getTimestamp("createdAt") else null
+            saveBudget(
+                userId = uid,
+                categoryKey = validCategory,
+                monthlyLimit = monthlyLimit,
+                alertThresholdPercent = alertThresholdPercent,
+                existingCreatedAt = existingCreatedAt
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

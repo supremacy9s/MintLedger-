@@ -2,8 +2,13 @@
     <string name="app_name">MintLedger</string>
     <string name="tagline">Smart UPI &amp; Cash Expense Tracker</string>
     <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_in_short">Sign in</string>
     <string name="signing_in">Signing in…</string>
     <string name="sign_out">Sign out</string>
+    <string name="local_only_badge">Local only</string>
+    <string name="cloud_synced_badge">Synced</string>
+    <string name="continue_local_mode">Continue in Local Mode</string>
+    <string name="try_alternate_picker">Try Alternate Account Picker</string>
     <string name="nav_home">Ledger</string>
     <string name="nav_analytics">Analytics</string>
     <string name="nav_budgets">Budgets</string>

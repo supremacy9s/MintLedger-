@@ -32,8 +32,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,7 +63,8 @@ import com.example.ui.theme.TealTertiary
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onContinueWithoutSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -70,6 +73,7 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isCheckingSilentAuth by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showAlternatePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -174,8 +178,8 @@ fun AuthScreen(
                     )
                     FeatureRow(
                         icon = Icons.Rounded.CloudDone,
-                        title = "Private Cloud Sync",
-                        subtitle = "Backed by your Google account so your ledger stays safe across devices."
+                        title = "Optional Cloud Sync",
+                        subtitle = "Use locally offline anytime, or connect Google to back up across devices."
                     )
                 }
             }
@@ -209,10 +213,13 @@ fun AuthScreen(
                         onAuthError = { msg ->
                             isLoading = false
                             errorMessage = msg
+                            showAlternatePicker = true
                         },
                         scope = scope,
-                        onAuthCancelled = {
+                        onAuthCancelled = { msg ->
                             isLoading = false
+                            errorMessage = msg
+                            showAlternatePicker = true
                         }
                     )
                 },
@@ -244,6 +251,48 @@ fun AuthScreen(
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
+            }
+
+            if (showAlternatePicker && !isLoading && !isCheckingSilentAuth) {
+                OutlinedButton(
+                    onClick = {
+                        errorMessage = null
+                        isLoading = true
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = {
+                                isLoading = false
+                                onAuthSuccess()
+                            },
+                            onAuthError = { msg ->
+                                isLoading = false
+                                errorMessage = msg
+                            },
+                            scope = scope,
+                            onAuthCancelled = { msg ->
+                                isLoading = false
+                                errorMessage = msg
+                            },
+                            preferAlternateFlow = true
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("google_alternate_sign_in_button"),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text(stringResource(R.string.try_alternate_picker))
+                }
+            }
+
+            TextButton(
+                onClick = onContinueWithoutSignIn,
+                enabled = !isLoading,
+                modifier = Modifier.testTag("continue_without_signin_button")
+            ) {
+                Text(stringResource(R.string.continue_local_mode))
             }
         }
     }

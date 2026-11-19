@@ -929,6 +929,7 @@ fun BudgetEditDialog(
 fun DeviceUpiStatusDialog(
     appVersion: String,
     packageId: String,
+    isSignedIn: Boolean,
     userEmail: String?,
     installedApps: List<InstalledUpiApp>,
     onDismiss: () -> Unit
@@ -961,9 +962,17 @@ fun DeviceUpiStatusDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Cloud Sync: ${userEmail ?: "Signed in"}",
+                            text = if (isSignedIn) {
+                                "Cloud Sync: ${userEmail ?: "Signed in"}"
+                            } else {
+                                "Storage: Local Only (Saved on this device)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (isSignedIn) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 }
