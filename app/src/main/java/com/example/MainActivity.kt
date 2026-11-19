@@ -19,6 +19,8 @@ import com.example.ui.MainAppShell
 import com.example.ui.theme.MintLedgerTheme
 import com.example.viewmodel.ExpenseTrackerViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -26,11 +28,25 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        ensureFirebaseInitialized()
+        runCatching { enableEdgeToEdge() }
         setContent {
             MintLedgerTheme {
                 AppNavigation()
             }
+        }
+    }
+
+    private fun ensureFirebaseInitialized() {
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            val options = FirebaseOptions.Builder()
+                .setProjectId("gen-lang-client-0313633432")
+                .setApplicationId("1:309815279150:android:5e0f5a14d0030e7c9529bf")
+                .setApiKey("AIzaSyBRsfcW2K77kNCpteBlGkx9iXtyqYxA4RE")
+                .setStorageBucket("gen-lang-client-0313633432.firebasestorage.app")
+                .setGcmSenderId("309815279150")
+                .build()
+            FirebaseApp.initializeApp(this, options)
         }
     }
 }
