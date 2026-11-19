@@ -25,16 +25,27 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Install Android SDK 36.1 and Build-Tools
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(find "${SDK_ROOT}" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          test -n "${SDKMANAGER}"
+          echo "Using sdkmanager: ${SDKMANAGER}"
+          yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+          "${SDKMANAGER}" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || \
+            "${SDKMANAGER}" --channel=1 --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+          ls -la "${SDK_ROOT}/platforms"
 
       - name: Create temporary debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
           else
             keytool -genkeypair -v \
               -keystore debug.keystore \
