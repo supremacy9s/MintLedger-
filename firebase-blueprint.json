@@ -63,6 +63,10 @@
           "type": "integer",
           "description": "Epoch milliseconds when the expense occurred (supports back-dating cash spends)."
         },
+        "recurringMonthly": {
+          "type": "boolean",
+          "description": "Whether this expense repeats monthly as a recurring bill or subscription."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

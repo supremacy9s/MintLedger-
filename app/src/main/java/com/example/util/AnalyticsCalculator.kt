@@ -9,9 +9,12 @@ import com.example.model.CategoryBudget
 import com.example.model.ChartBucket
 import com.example.model.Expense
 import com.example.model.ExpenseCategory
+import com.example.model.LedgerPaymentFilter
 import com.example.model.PaymentFilter
 import com.example.model.PaymentSource
 import com.example.model.PaymentSourceBreakdownItem
+import com.example.model.RecurringBillItem
+import com.example.model.RecurringBillStatus
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -29,6 +32,135 @@ object AnalyticsCalculator {
                 src == PaymentSource.CARD || src == PaymentSource.BANK_TRANSFER
             }
         }
+    }
+
+    fun filterExpensesForLedger(
+        expenses: List<Expense>,
+        paymentFilter: LedgerPaymentFilter,
+        categoryFilter: ExpenseCategory?,
+        searchQuery: String
+    ): List<Expense> {
+        val byPayment = when (paymentFilter) {
+            LedgerPaymentFilter.ALL -> expenses
+            LedgerPaymentFilter.GPAY -> expenses.filter { it.resolvedPaymentSource() == PaymentSource.GPAY }
+            LedgerPaymentFilter.PHONEPE -> expenses.filter { it.resolvedPaymentSource() == PaymentSource.PHONEPE }
+            LedgerPaymentFilter.PAYTM -> expenses.filter { it.resolvedPaymentSource() == PaymentSource.PAYTM }
+            LedgerPaymentFilter.NAVI -> expenses.filter { it.resolvedPaymentSource() == PaymentSource.NAVI }
+            LedgerPaymentFilter.CASH -> expenses.filter { it.resolvedPaymentSource() == PaymentSource.CASH }
+            LedgerPaymentFilter.OTHER -> expenses.filter {
+                val src = it.resolvedPaymentSource()
+                src == PaymentSource.BHIM || src == PaymentSource.UPI_OTHER ||
+                    src == PaymentSource.CARD || src == PaymentSource.BANK_TRANSFER
+            }
+        }
+
+        val byCategory = if (categoryFilter == null) {
+            byPayment
+        } else {
+            byPayment.filter { it.resolvedCategory() == categoryFilter }
+        }
+
+        val q = searchQuery.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) return byCategory
+
+        return byCategory.filter { expense ->
+            val amtRaw = expense.amount.toString()
+            val amtWhole = if (expense.amount % 1.0 == 0.0) expense.amount.toLong().toString() else ""
+            val amtFormatted = Formatters.formatInr(expense.amount).lowercase(Locale.getDefault())
+            expense.title.lowercase(Locale.getDefault()).contains(q) ||
+                (expense.note?.lowercase(Locale.getDefault())?.contains(q) == true) ||
+                (expense.upiId?.lowercase(Locale.getDefault())?.contains(q) == true) ||
+                expense.resolvedCategory().displayName.lowercase(Locale.getDefault()).contains(q) ||
+                expense.resolvedPaymentSource().displayName.lowercase(Locale.getDefault()).contains(q) ||
+                amtRaw.contains(q) ||
+                (amtWhole.isNotEmpty() && amtWhole.contains(q)) ||
+                amtFormatted.contains(q)
+        }
+    }
+
+    fun filterExpensesForPeriod(
+        allExpenses: List<Expense>,
+        period: AnalyticsPeriod,
+        periodOffset: Int,
+        paymentFilter: PaymentFilter,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<String, List<Expense>> {
+        val filtered = filterByPaymentMode(allExpenses, paymentFilter)
+        val (startMillis, endMillis, _, periodLabel) = resolvePeriodBounds(
+            period = period,
+            offset = periodOffset,
+            nowMillis = nowMillis
+        )
+        return periodLabel to filtered.filter { it.occurredAt in startMillis until endMillis }
+    }
+
+    fun computeRecurringBills(
+        expenses: List<Expense>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<RecurringBillItem> {
+        val recurring = expenses.filter { it.recurringMonthly }
+        if (recurring.isEmpty()) return emptyList()
+
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val currentYear = nowCal.get(Calendar.YEAR)
+        val currentMonth = nowCal.get(Calendar.MONTH)
+        val currentDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        val currentMonthMaxDay = nowCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+
+        val grouped = recurring.groupBy { exp ->
+            "${exp.title.trim().lowercase(Locale.getDefault())}|${exp.category}|${exp.paymentSource}"
+        }
+
+        return grouped.values.mapNotNull { group ->
+            val latest = group.maxByOrNull { it.occurredAt } ?: return@mapNotNull null
+            val latestCal = Calendar.getInstance().apply { timeInMillis = latest.occurredAt }
+            val anchorDay = latestCal.get(Calendar.DAY_OF_MONTH).coerceIn(1, 31)
+
+            val loggedThisMonth = latestCal.get(Calendar.YEAR) == currentYear &&
+                latestCal.get(Calendar.MONTH) == currentMonth
+
+            if (loggedThisMonth) {
+                val nextCal = (nowCal.clone() as Calendar).apply {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, 1)
+                    val maxNext = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, minOf(anchorDay, maxNext))
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                RecurringBillItem(
+                    latestExpense = latest,
+                    dueDayOfMonth = anchorDay,
+                    nextDueMillis = nextCal.timeInMillis,
+                    status = RecurringBillStatus.PAID_THIS_MONTH
+                )
+            } else {
+                val thisMonthDueDay = minOf(anchorDay, currentMonthMaxDay)
+                val dueCal = (nowCal.clone() as Calendar).apply {
+                    set(Calendar.DAY_OF_MONTH, thisMonthDueDay)
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val status = if (currentDay >= thisMonthDueDay) {
+                    RecurringBillStatus.DUE_NOW
+                } else {
+                    RecurringBillStatus.UPCOMING
+                }
+                RecurringBillItem(
+                    latestExpense = latest,
+                    dueDayOfMonth = anchorDay,
+                    nextDueMillis = dueCal.timeInMillis,
+                    status = status
+                )
+            }
+        }.sortedWith(
+            compareBy<RecurringBillItem> { it.status.ordinal }
+                .thenBy { it.nextDueMillis }
+        )
     }
 
     fun computeAnalytics(

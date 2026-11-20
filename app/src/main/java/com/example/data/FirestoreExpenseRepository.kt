@@ -119,6 +119,7 @@ class FirestoreExpenseRepository(
                 put("category", validatedCategory)
                 put("paymentSource", validatedSource)
                 put("occurredAt", expense.occurredAt)
+                put("recurringMonthly", expense.recurringMonthly)
                 expense.upiId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     put("upiId", it.take(100))
                 }
@@ -170,6 +171,7 @@ class FirestoreExpenseRepository(
                 "category" to validatedCategory,
                 "paymentSource" to validatedSource,
                 "occurredAt" to updated.occurredAt,
+                "recurringMonthly" to updated.recurringMonthly,
                 "upiId" to (cleanUpiId ?: FieldValue.delete()),
                 "upiTxnRef" to (cleanTxnRef ?: FieldValue.delete()),
                 "note" to (cleanNote ?: FieldValue.delete()),
@@ -297,6 +299,7 @@ class FirestoreExpenseRepository(
                     put("category", ExpenseCategory.fromRaw(expense.category).name)
                     put("paymentSource", PaymentSource.fromRaw(expense.paymentSource).name)
                     put("occurredAt", expense.occurredAt)
+                    put("recurringMonthly", expense.recurringMonthly)
                     expense.upiId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                         put("upiId", it.take(100))
                     }

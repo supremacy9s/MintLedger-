@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -16,13 +17,16 @@ import com.example.model.BudgetEvaluation
 import com.example.model.CategoryBudget
 import com.example.model.Expense
 import com.example.model.ExpenseCategory
+import com.example.model.LedgerPaymentFilter
 import com.example.model.PaymentFilter
 import com.example.model.PaymentSource
 import com.example.model.PendingUpiDraft
+import com.example.model.RecurringBillItem
 import com.example.model.UiState
 import com.example.upi.UpiLauncherService
 import com.example.upi.UpiPaymentOutcome
 import com.example.util.AnalyticsCalculator
+import com.example.util.CsvExporter
 import com.example.util.Formatters
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -94,8 +98,11 @@ class ExpenseTrackerViewModel(
     private val _analyticsControl = MutableStateFlow(AnalyticsControlState())
     val analyticsControl: StateFlow<AnalyticsControlState> = _analyticsControl.asStateFlow()
 
-    private val _dashboardFilter = MutableStateFlow(PaymentFilter.ALL)
-    val dashboardFilter: StateFlow<PaymentFilter> = _dashboardFilter.asStateFlow()
+    private val _dashboardPaymentFilter = MutableStateFlow(LedgerPaymentFilter.ALL)
+    val dashboardPaymentFilter: StateFlow<LedgerPaymentFilter> = _dashboardPaymentFilter.asStateFlow()
+
+    private val _dashboardCategoryFilter = MutableStateFlow<ExpenseCategory?>(null)
+    val dashboardCategoryFilter: StateFlow<ExpenseCategory?> = _dashboardCategoryFilter.asStateFlow()
 
     private val _pendingUpiDraft = MutableStateFlow<PendingUpiDraft?>(null)
     val pendingUpiDraft: StateFlow<PendingUpiDraft?> = _pendingUpiDraft.asStateFlow()
@@ -197,6 +204,15 @@ class ExpenseTrackerViewModel(
         initialValue = emptyList()
     )
 
+    val recurringBills: StateFlow<List<RecurringBillItem>> = expensesState.map { expState ->
+        val expenses = (expState as? UiState.Success)?.data ?: emptyList()
+        AnalyticsCalculator.computeRecurringBills(expenses)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyList()
+    )
+
     fun setAnalyticsPeriod(period: AnalyticsPeriod) {
         _analyticsControl.value = _analyticsControl.value.copy(period = period, periodOffset = 0)
     }
@@ -210,8 +226,17 @@ class ExpenseTrackerViewModel(
         _analyticsControl.value = _analyticsControl.value.copy(paymentFilter = filter)
     }
 
-    fun setDashboardFilter(filter: PaymentFilter) {
-        _dashboardFilter.value = filter
+    fun setDashboardPaymentFilter(filter: LedgerPaymentFilter) {
+        _dashboardPaymentFilter.value = filter
+    }
+
+    fun setDashboardCategoryFilter(category: ExpenseCategory?) {
+        _dashboardCategoryFilter.value = category
+    }
+
+    fun clearDashboardFilters() {
+        _dashboardPaymentFilter.value = LedgerPaymentFilter.ALL
+        _dashboardCategoryFilter.value = null
     }
 
     fun saveManualExpense(
@@ -223,6 +248,7 @@ class ExpenseTrackerViewModel(
         upiId: String?,
         note: String?,
         occurredAt: Long,
+        recurringMonthly: Boolean = false,
         onComplete: () -> Unit
     ) {
         viewModelScope.launch {
@@ -236,7 +262,8 @@ class ExpenseTrackerViewModel(
                 paymentSource = paymentSource.name,
                 upiId = upiId?.trim()?.takeIf { it.isNotEmpty() },
                 note = note?.trim()?.takeIf { it.isNotEmpty() },
-                occurredAt = occurredAt
+                occurredAt = occurredAt,
+                recurringMonthly = recurringMonthly
             )
             val result = if (existingId.isNullOrBlank()) {
                 repository.addExpense(currentUserId, expense).map { Unit }
@@ -254,6 +281,72 @@ class ExpenseTrackerViewModel(
             }.onFailure { err ->
                 _snackbarChannel.trySend(err.localizedMessage ?: "Failed to save expense")
             }
+        }
+    }
+
+    fun logRecurringBillNow(bill: RecurringBillItem) {
+        val template = bill.latestExpense
+        viewModelScope.launch {
+            _isSaving.value = true
+            val expense = Expense(
+                userId = currentUserId,
+                title = template.title,
+                amount = template.amount,
+                category = template.category,
+                paymentSource = template.paymentSource,
+                upiId = template.upiId,
+                note = template.note,
+                occurredAt = System.currentTimeMillis(),
+                recurringMonthly = true
+            )
+            val res = repository.addExpense(currentUserId, expense)
+            _isSaving.value = false
+            res.onSuccess {
+                emitPostSaveMessage(expense)
+            }.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to log recurring bill")
+            }
+        }
+    }
+
+    fun stopRecurringBill(expense: Expense) {
+        if (expense.id.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val updated = expense.copy(recurringMonthly = false)
+            val res = repository.updateExpense(currentUserId, expense.id, updated)
+            _isSaving.value = false
+            res.onSuccess {
+                _snackbarChannel.trySend("Stopped monthly repeat for ${expense.title}")
+            }.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to update recurring bill")
+            }
+        }
+    }
+
+    fun exportSelectedPeriodCsv(context: Context) {
+        val allExpenses = (expensesState.value as? UiState.Success)?.data
+        if (allExpenses == null) {
+            _snackbarChannel.trySend("Expenses are still loading")
+            return
+        }
+        val control = _analyticsControl.value
+        val (periodLabel, periodExpenses) = AnalyticsCalculator.filterExpensesForPeriod(
+            allExpenses = allExpenses,
+            period = control.period,
+            periodOffset = control.periodOffset,
+            paymentFilter = control.paymentFilter
+        )
+        if (periodExpenses.isEmpty()) {
+            _snackbarChannel.trySend("No expenses in $periodLabel to export")
+            return
+        }
+        CsvExporter.exportExpensesAndShare(
+            context = context,
+            expenses = periodExpenses,
+            periodLabel = periodLabel
+        ).onFailure { err ->
+            _snackbarChannel.trySend(err.localizedMessage ?: "Could not export CSV")
         }
     }
 

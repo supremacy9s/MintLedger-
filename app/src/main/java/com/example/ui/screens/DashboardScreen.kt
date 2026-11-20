@@ -24,8 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -36,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,9 +65,12 @@ import com.example.model.BudgetAlertStatus
 import com.example.model.BudgetEvaluation
 import com.example.model.CategoryBudget
 import com.example.model.Expense
+import com.example.model.ExpenseCategory
 import com.example.model.InstalledUpiApp
-import com.example.model.PaymentFilter
+import com.example.model.LedgerPaymentFilter
 import com.example.model.PaymentSource
+import com.example.model.RecurringBillItem
+import com.example.model.RecurringBillStatus
 import com.example.model.UiState
 import com.example.ui.theme.DarkEmeraldPrimaryContainer
 import com.example.ui.theme.OverspendCoral
@@ -82,11 +88,17 @@ fun DashboardScreen(
     expensesState: UiState<List<Expense>>,
     monthSummary: AnalyticsSummary?,
     budgetEvaluations: List<BudgetEvaluation>,
+    recurringBills: List<RecurringBillItem>,
     installedUpiApps: List<InstalledUpiApp>,
-    activeFilter: PaymentFilter,
-    onSelectFilter: (PaymentFilter) -> Unit,
+    activePaymentFilter: LedgerPaymentFilter,
+    activeCategoryFilter: ExpenseCategory?,
+    onSelectPaymentFilter: (LedgerPaymentFilter) -> Unit,
+    onSelectCategoryFilter: (ExpenseCategory?) -> Unit,
+    onClearFilters: () -> Unit,
     onOpenManualAdd: () -> Unit,
     onOpenUpiPay: (PaymentSource) -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onLogRecurringBill: (RecurringBillItem) -> Unit,
     onEditExpense: (Expense) -> Unit,
     onNavigateToBudgets: () -> Unit,
     onNavigateToAnalytics: () -> Unit,
@@ -136,18 +148,18 @@ fun DashboardScreen(
 
             is UiState.Success -> {
                 val allExpenses = expensesState.data
-                val filteredExpenses = remember(allExpenses, activeFilter, searchQuery) {
-                    val byMode = AnalyticsCalculator.filterByPaymentMode(allExpenses, activeFilter)
-                    if (searchQuery.isBlank()) byMode
-                    else {
-                        val q = searchQuery.trim().lowercase()
-                        byMode.filter {
-                            it.title.lowercase().contains(q) ||
-                                it.resolvedCategory().displayName.lowercase().contains(q) ||
-                                it.resolvedPaymentSource().displayName.lowercase().contains(q) ||
-                                (it.note?.lowercase()?.contains(q) == true)
-                        }
-                    }
+                val filteredExpenses = remember(
+                    allExpenses,
+                    activePaymentFilter,
+                    activeCategoryFilter,
+                    searchQuery
+                ) {
+                    AnalyticsCalculator.filterExpensesForLedger(
+                        expenses = allExpenses,
+                        paymentFilter = activePaymentFilter,
+                        categoryFilter = activeCategoryFilter,
+                        searchQuery = searchQuery
+                    )
                 }
                 val groupedByDay = remember(filteredExpenses) {
                     filteredExpenses.groupBy { Formatters.formatDayHeader(it.occurredAt) }
@@ -159,6 +171,12 @@ fun DashboardScreen(
                 val alertEvaluations = budgetEvaluations.filter {
                     it.status == BudgetAlertStatus.OVERSPENT || it.status == BudgetAlertStatus.WARNING
                 }
+                val actionableBills = remember(recurringBills) {
+                    recurringBills.filter { it.status != RecurringBillStatus.PAID_THIS_MONTH }
+                }
+                val hasActiveFilters = searchQuery.isNotBlank() ||
+                    activePaymentFilter != LedgerPaymentFilter.ALL ||
+                    activeCategoryFilter != null
 
                 LazyColumn(
                     modifier = Modifier
@@ -185,25 +203,49 @@ fun DashboardScreen(
                         }
                     }
 
+                    if (actionableBills.isNotEmpty()) {
+                        item {
+                            UpcomingRecurringBillsSummaryCard(
+                                bills = actionableBills,
+                                onLogBill = onLogRecurringBill,
+                                onViewAll = onNavigateToBudgets
+                            )
+                        }
+                    }
+
                     item {
                         QuickPayAndManualCard(
                             installedUpiApps = installedUpiApps,
                             onOpenManualAdd = onOpenManualAdd,
-                            onOpenUpiPay = onOpenUpiPay
+                            onOpenUpiPay = onOpenUpiPay,
+                            onOpenQrScanner = onOpenQrScanner
                         )
                     }
 
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Search expenses, merchants, UPI or Cash") },
+                                placeholder = { Text("Search merchant, note, or amount") },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
                                         contentDescription = null
                                     )
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.testTag("clear_search_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear search"
+                                            )
+                                        }
+                                    }
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
@@ -218,12 +260,49 @@ fun DashboardScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                PaymentFilter.entries.forEach { filter ->
+                                LedgerPaymentFilter.entries.forEach { filter ->
                                     FilterChip(
-                                        selected = activeFilter == filter,
-                                        onClick = { onSelectFilter(filter) },
+                                        selected = activePaymentFilter == filter,
+                                        onClick = { onSelectPaymentFilter(filter) },
                                         label = { Text(filter.label) },
                                         modifier = Modifier.testTag("dashboard_filter_${filter.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = activeCategoryFilter == null,
+                                    onClick = { onSelectCategoryFilter(null) },
+                                    label = { Text("All Categories") },
+                                    modifier = Modifier.testTag("dashboard_category_all")
+                                )
+                                ExpenseCategory.entries.forEach { category ->
+                                    val selected = activeCategoryFilter == category
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onSelectCategoryFilter(if (selected) null else category)
+                                        },
+                                        label = { Text(category.shortName) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = category.icon,
+                                                contentDescription = null,
+                                                tint = if (selected) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    category.color
+                                                },
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("dashboard_category_${category.name.lowercase()}")
                                     )
                                 }
                             }
@@ -234,6 +313,11 @@ fun DashboardScreen(
                         item {
                             EmptyLedgerCard(
                                 hasAnyExpenses = allExpenses.isNotEmpty(),
+                                hasActiveFilters = hasActiveFilters,
+                                onClearFilters = {
+                                    searchQuery = ""
+                                    onClearFilters()
+                                },
                                 onOpenManualAdd = onOpenManualAdd,
                                 onOpenUpiPay = { onOpenUpiPay(PaymentSource.GPAY) }
                             )
@@ -459,10 +543,99 @@ private fun BudgetAlertBanner(
 }
 
 @Composable
+private fun UpcomingRecurringBillsSummaryCard(
+    bills: List<RecurringBillItem>,
+    onLogBill: (RecurringBillItem) -> Unit,
+    onViewAll: () -> Unit
+) {
+    val leadBill = bills.first()
+    val isDue = leadBill.status == RecurringBillStatus.DUE_NOW
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_recurring_summary_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDue) WarningAmberBg else MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDue) WarningAmber.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = if (isDue) WarningAmber else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "${bills.size} Upcoming / Due Bill${if (bills.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                TextButton(onClick = onViewAll) {
+                    Text("View all")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = leadBill.latestExpense.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${Formatters.formatInr(leadBill.latestExpense.amount)} • " +
+                            if (isDue) {
+                                "Due now (Day ${leadBill.dueDayOfMonth})"
+                            } else {
+                                "Due ${Formatters.formatShortDate(leadBill.nextDueMillis)}"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isDue) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = { onLogBill(leadBill) },
+                    modifier = Modifier.testTag("dashboard_log_recurring_button")
+                ) {
+                    Text("Log Now")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickPayAndManualCard(
     installedUpiApps: List<InstalledUpiApp>,
     onOpenManualAdd: () -> Unit,
-    onOpenUpiPay: (PaymentSource) -> Unit
+    onOpenUpiPay: (PaymentSource) -> Unit,
+    onOpenQrScanner: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -520,11 +693,33 @@ private fun QuickPayAndManualCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Quick UPI:",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenQrScanner)
+                        .testTag("quick_scan_qr_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "Scan UPI QR",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Scan QR",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
                 installedUpiApps.forEach { app ->
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -630,6 +825,19 @@ private fun ExpenseTransactionRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (expense.recurringMonthly) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = "Monthly",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -645,6 +853,8 @@ private fun ExpenseTransactionRow(
 @Composable
 private fun EmptyLedgerCard(
     hasAnyExpenses: Boolean,
+    hasActiveFilters: Boolean,
+    onClearFilters: () -> Unit,
     onOpenManualAdd: () -> Unit,
     onOpenUpiPay: () -> Unit
 ) {
@@ -682,14 +892,18 @@ private fun EmptyLedgerCard(
             )
             Text(
                 text = if (hasAnyExpenses) {
-                    "Try clearing your search or switching the payment filter."
+                    "Try clearing your search or switching the payment or category filter."
                 } else {
                     "Pay through GPay or Navi to auto-log transactions, or tap Cash / Manual to add offline payments."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (!hasAnyExpenses) {
+            if (hasAnyExpenses && hasActiveFilters) {
+                FilledTonalButton(onClick = onClearFilters) {
+                    Text("Clear Filters")
+                }
+            } else if (!hasAnyExpenses) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(onClick = onOpenManualAdd) {
                         Text("Add Cash")

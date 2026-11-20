@@ -27,13 +27,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,11 +50,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.BudgetAlertStatus
 import com.example.model.BudgetEvaluation
 import com.example.model.CategoryBudget
+import com.example.model.Expense
 import com.example.model.ExpenseCategory
+import com.example.model.RecurringBillItem
+import com.example.model.RecurringBillStatus
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldPrimaryContainer
 import com.example.ui.theme.OverspendCoral
@@ -65,7 +73,12 @@ import com.example.util.Formatters
 @Composable
 fun BudgetsScreen(
     evaluations: List<BudgetEvaluation>,
+    recurringBills: List<RecurringBillItem>,
+    isSaving: Boolean,
     onEditBudget: (categoryKey: String, existing: CategoryBudget?) -> Unit,
+    onLogRecurringBill: (RecurringBillItem) -> Unit,
+    onEditRecurringExpense: (Expense) -> Unit,
+    onStopRecurring: (Expense) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val configuredKeys = evaluations.map { it.categoryKey }.toSet()
@@ -197,7 +210,180 @@ fun BudgetsScreen(
                 }
             }
 
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Upcoming & Recurring Bills",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    Text(
+                        text = "Monthly bills marked \"Repeat monthly\" appear here for one-tap logging.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (recurringBills.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Text(
+                            text = "No recurring bills yet. Toggle \"Repeat monthly\" when logging rent, Wi-Fi, or subscriptions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                items(
+                    items = recurringBills,
+                    key = { "rec_${it.latestExpense.id}_${it.latestExpense.title}" }
+                ) { bill ->
+                    RecurringBillCard(
+                        bill = bill,
+                        isSaving = isSaving,
+                        onLogNow = { onLogRecurringBill(bill) },
+                        onClick = { onEditRecurringExpense(bill.latestExpense) },
+                        onStopRecurring = { onStopRecurring(bill.latestExpense) }
+                    )
+                }
+            }
+
             item { Spacer(modifier = Modifier.height(72.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun RecurringBillCard(
+    bill: RecurringBillItem,
+    isSaving: Boolean,
+    onLogNow: () -> Unit,
+    onClick: () -> Unit,
+    onStopRecurring: () -> Unit
+) {
+    val expense = bill.latestExpense
+    val category = expense.resolvedCategory()
+    val (statusText, statusColor, statusBg) = when (bill.status) {
+        RecurringBillStatus.DUE_NOW -> Triple("Due Now", OverspendCoral, OverspendCoralBg)
+        RecurringBillStatus.UPCOMING -> Triple(
+            "Due ${Formatters.formatShortDate(bill.nextDueMillis)}",
+            WarningAmber,
+            WarningAmberBg
+        )
+        RecurringBillStatus.PAID_THIS_MONTH -> Triple(
+            "Paid • Next ${Formatters.formatShortDate(bill.nextDueMillis)}",
+            EmeraldPrimary,
+            EmeraldPrimaryContainer
+        )
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .testTag("recurring_bill_card_${expense.id}"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(category.color.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = category.icon,
+                    contentDescription = category.displayName,
+                    tint = category.color,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = expense.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${Formatters.formatInr(expense.amount)} • ${expense.resolvedPaymentSource().shortLabel} • Day ${bill.dueDayOfMonth}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusBg
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (bill.status != RecurringBillStatus.PAID_THIS_MONTH) {
+                Button(
+                    onClick = onLogNow,
+                    enabled = !isSaving,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("log_recurring_button_${expense.id}")
+                ) {
+                    Text("Log")
+                }
+            }
+
+            IconButton(
+                onClick = onStopRecurring,
+                enabled = !isSaving,
+                modifier = Modifier.testTag("stop_recurring_button_${expense.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Stop monthly repeat",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

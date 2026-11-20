@@ -18,6 +18,7 @@ data class LocalExpenseEntity(
     val upiTxnRef: String? = null,
     val note: String? = null,
     val occurredAt: Long,
+    val recurringMonthly: Boolean = false,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
     val syncedToCloud: Boolean = false
@@ -33,6 +34,7 @@ data class LocalExpenseEntity(
         upiTxnRef = upiTxnRef,
         note = note,
         occurredAt = occurredAt,
+        recurringMonthly = recurringMonthly,
         createdAt = Timestamp(Date(createdAtMillis)),
         updatedAt = Timestamp(Date(updatedAtMillis))
     )

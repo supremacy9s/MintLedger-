@@ -50,6 +50,7 @@ class RoomExpenseRepository(
                 upiTxnRef = expense.upiTxnRef?.trim()?.take(100)?.takeIf { it.isNotEmpty() },
                 note = expense.note?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
                 occurredAt = expense.occurredAt,
+                recurringMonthly = expense.recurringMonthly,
                 createdAtMillis = now,
                 updatedAtMillis = now,
                 syncedToCloud = false
@@ -89,6 +90,7 @@ class RoomExpenseRepository(
                 upiTxnRef = updated.upiTxnRef?.trim()?.take(100)?.takeIf { it.isNotEmpty() },
                 note = updated.note?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
                 occurredAt = updated.occurredAt,
+                recurringMonthly = updated.recurringMonthly,
                 createdAtMillis = existing?.createdAtMillis ?: now,
                 updatedAtMillis = now,
                 syncedToCloud = false

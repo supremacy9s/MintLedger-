@@ -68,6 +68,7 @@ service cloud.firestore {
              (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
              (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 100)) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             (!('recurringMonthly' in data) || data.recurringMonthly is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -108,6 +109,7 @@ service cloud.firestore {
                          'upiTxnRef',
                          'note',
                          'occurredAt',
+                         'recurringMonthly',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -127,6 +129,7 @@ service cloud.firestore {
                          'upiTxnRef',
                          'note',
                          'occurredAt',
+                         'recurringMonthly',
                          'updatedAt'
                        ]);
 

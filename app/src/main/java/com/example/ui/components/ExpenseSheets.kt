@@ -26,8 +26,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -44,6 +48,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -89,7 +94,8 @@ fun ManualExpenseSheet(
         paymentSource: PaymentSource,
         upiId: String?,
         note: String?,
-        occurredAt: Long
+        occurredAt: Long,
+        recurringMonthly: Boolean
     ) -> Unit,
     onDelete: (expenseId: String) -> Unit
 ) {
@@ -114,6 +120,9 @@ fun ManualExpenseSheet(
     var note by remember(existingExpense) { mutableStateOf(existingExpense?.note.orEmpty()) }
     var occurredAt by remember(existingExpense) {
         mutableLongStateOf(existingExpense?.occurredAt ?: System.currentTimeMillis())
+    }
+    var recurringMonthly by remember(existingExpense) {
+        mutableStateOf(existingExpense?.recurringMonthly ?: false)
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -340,6 +349,54 @@ fun ManualExpenseSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { recurringMonthly = !recurringMonthly }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Repeat monthly",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Track rent, Wi-Fi, recharge & fixed bills",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = recurringMonthly,
+                        onCheckedChange = { recurringMonthly = it },
+                        modifier = Modifier.testTag("repeat_monthly_switch")
+                    )
+                }
+            }
+
             if (validationError != null) {
                 Text(
                     text = validationError!!,
@@ -367,7 +424,8 @@ fun ManualExpenseSheet(
                                 selectedPaymentSource,
                                 upiId.trim().takeIf { it.isNotEmpty() },
                                 note.trim().takeIf { it.isNotEmpty() },
-                                occurredAt
+                                occurredAt,
+                                recurringMonthly
                             )
                         }
                     }
@@ -448,6 +506,7 @@ fun UpiPaySheet(
     initialSource: PaymentSource,
     installedApps: List<InstalledUpiApp>,
     recentPayees: List<Pair<String, String>>,
+    autoOpenQrScanner: Boolean = false,
     onDismiss: () -> Unit,
     onLaunchUpiPay: (PendingUpiDraft) -> Unit
 ) {
@@ -463,6 +522,8 @@ fun UpiPaySheet(
     }
     var note by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var showQrScanner by remember(autoOpenQrScanner) { mutableStateOf(autoOpenQrScanner) }
+    var qrBanner by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -479,17 +540,63 @@ fun UpiPaySheet(
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column {
-                Text(
-                    text = "Pay via UPI & Auto-Log",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Launch Navi, GPay, or another UPI app and auto-record your spend",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pay via UPI & Auto-Log",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Scan a UPI QR or enter ID to pay & record",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = { showQrScanner = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("scan_upi_qr_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Scan QR")
+                }
+            }
+
+            if (qrBanner != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = qrBanner!!,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
             }
 
             if (recentPayees.isNotEmpty()) {
@@ -748,6 +855,33 @@ fun UpiPaySheet(
                 Text("Pay with ${selectedSource.shortLabel}")
             }
         }
+    }
+
+    if (showQrScanner) {
+        UpiQrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onQrScanned = { payload ->
+                showQrScanner = false
+                upiId = payload.upiId
+                payeeName = payload.payeeName
+                if (payload.amount != null) {
+                    amountText = if (payload.amount % 1.0 == 0.0) {
+                        payload.amount.toLong().toString()
+                    } else {
+                        String.format(java.util.Locale.US, "%.2f", payload.amount)
+                    }
+                }
+                if (!payload.note.isNullOrBlank() && note.isBlank()) {
+                    note = payload.note
+                }
+                qrBanner = if (payload.amount != null) {
+                    "QR scanned • Confirm amount & category"
+                } else {
+                    "QR scanned for ${payload.payeeName} • Enter amount"
+                }
+                validationError = null
+            }
+        )
     }
 }
 

@@ -99,6 +99,11 @@ enum class AppTab(
     BUDGETS(R.string.nav_budgets, Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet)
 }
 
+enum class AppLaunchAction {
+    PAY_UPI,
+    ADD_CASH
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppShell(
@@ -106,6 +111,8 @@ fun MainAppShell(
     isSignedIn: Boolean,
     userEmail: String?,
     userDisplayName: String?,
+    launchAction: AppLaunchAction? = null,
+    onConsumeLaunchAction: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -118,7 +125,9 @@ fun MainAppShell(
     val analyticsSummary by viewModel.analyticsSummary.collectAsStateWithLifecycle()
     val currentMonthSummary by viewModel.currentMonthSummary.collectAsStateWithLifecycle()
     val budgetEvaluations by viewModel.budgetEvaluations.collectAsStateWithLifecycle()
-    val dashboardFilter by viewModel.dashboardFilter.collectAsStateWithLifecycle()
+    val dashboardPaymentFilter by viewModel.dashboardPaymentFilter.collectAsStateWithLifecycle()
+    val dashboardCategoryFilter by viewModel.dashboardCategoryFilter.collectAsStateWithLifecycle()
+    val recurringBills by viewModel.recurringBills.collectAsStateWithLifecycle()
     val recentUpiPayees by viewModel.recentUpiPayees.collectAsStateWithLifecycle()
     val ambiguousUpiPrompt by viewModel.ambiguousUpiPrompt.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -134,6 +143,7 @@ fun MainAppShell(
     var showManualSheet by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<Expense?>(null) }
     var upiSheetInitialSource by remember { mutableStateOf<PaymentSource?>(null) }
+    var upiAutoOpenScanner by remember { mutableStateOf(false) }
     var editingBudgetTarget by remember { mutableStateOf<Pair<String, CategoryBudget?>?>(null) }
 
     val upiActivityLauncher = rememberLauncherForActivityResult(
@@ -145,6 +155,26 @@ fun MainAppShell(
     LaunchedEffect(viewModel) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(launchAction) {
+        when (launchAction) {
+            AppLaunchAction.PAY_UPI -> {
+                activeTab = AppTab.LEDGER
+                showManualSheet = false
+                upiAutoOpenScanner = false
+                upiSheetInitialSource = PaymentSource.GPAY
+                onConsumeLaunchAction()
+            }
+            AppLaunchAction.ADD_CASH -> {
+                activeTab = AppTab.LEDGER
+                upiSheetInitialSource = null
+                editingExpense = null
+                showManualSheet = true
+                onConsumeLaunchAction()
+            }
+            null -> Unit
         }
     }
 
@@ -428,16 +458,26 @@ fun MainAppShell(
                             expensesState = expensesState,
                             monthSummary = currentMonthSummary,
                             budgetEvaluations = budgetEvaluations,
+                            recurringBills = recurringBills,
                             installedUpiApps = installedUpiApps,
-                            activeFilter = dashboardFilter,
-                            onSelectFilter = viewModel::setDashboardFilter,
+                            activePaymentFilter = dashboardPaymentFilter,
+                            activeCategoryFilter = dashboardCategoryFilter,
+                            onSelectPaymentFilter = viewModel::setDashboardPaymentFilter,
+                            onSelectCategoryFilter = viewModel::setDashboardCategoryFilter,
+                            onClearFilters = viewModel::clearDashboardFilters,
                             onOpenManualAdd = {
                                 editingExpense = null
                                 showManualSheet = true
                             },
                             onOpenUpiPay = { source ->
+                                upiAutoOpenScanner = false
                                 upiSheetInitialSource = source
                             },
+                            onOpenQrScanner = {
+                                upiAutoOpenScanner = true
+                                upiSheetInitialSource = PaymentSource.GPAY
+                            },
+                            onLogRecurringBill = viewModel::logRecurringBillNow,
                             onEditExpense = { expense ->
                                 editingExpense = expense
                                 showManualSheet = true
@@ -451,14 +491,23 @@ fun MainAppShell(
                             summary = analyticsSummary,
                             onSelectPeriod = viewModel::setAnalyticsPeriod,
                             onShiftPeriod = viewModel::shiftAnalyticsPeriod,
-                            onSelectPaymentFilter = viewModel::setAnalyticsPaymentFilter
+                            onSelectPaymentFilter = viewModel::setAnalyticsPaymentFilter,
+                            onExportCsv = { viewModel.exportSelectedPeriodCsv(context) }
                         )
 
                         AppTab.BUDGETS -> BudgetsScreen(
                             evaluations = budgetEvaluations,
+                            recurringBills = recurringBills,
+                            isSaving = isSaving,
                             onEditBudget = { key, existing ->
                                 editingBudgetTarget = key to existing
-                            }
+                            },
+                            onLogRecurringBill = viewModel::logRecurringBillNow,
+                            onEditRecurringExpense = { expense ->
+                                editingExpense = expense
+                                showManualSheet = true
+                            },
+                            onStopRecurring = viewModel::stopRecurringBill
                         )
                     }
                 }
@@ -474,7 +523,7 @@ fun MainAppShell(
                 showManualSheet = false
                 editingExpense = null
             },
-            onSave = { existingId, title, amount, category, paymentSource, upiId, note, occurredAt ->
+            onSave = { existingId, title, amount, category, paymentSource, upiId, note, occurredAt, recurringMonthly ->
                 viewModel.saveManualExpense(
                     existingId = existingId,
                     title = title,
@@ -484,6 +533,7 @@ fun MainAppShell(
                     upiId = upiId,
                     note = note,
                     occurredAt = occurredAt,
+                    recurringMonthly = recurringMonthly,
                     onComplete = {
                         showManualSheet = false
                         editingExpense = null
@@ -508,9 +558,14 @@ fun MainAppShell(
             initialSource = initialUpiSource,
             installedApps = installedUpiApps,
             recentPayees = recentUpiPayees,
-            onDismiss = { upiSheetInitialSource = null },
+            autoOpenQrScanner = upiAutoOpenScanner,
+            onDismiss = {
+                upiSheetInitialSource = null
+                upiAutoOpenScanner = false
+            },
             onLaunchUpiPay = { draft ->
                 upiSheetInitialSource = null
+                upiAutoOpenScanner = false
                 val specificIntent = UpiLauncherService.buildUpiPayIntent(
                     upiId = draft.upiId,
                     payeeName = draft.payeeName,

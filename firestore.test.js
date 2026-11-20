@@ -77,7 +77,7 @@ test("Owner can create, list, partial update, and delete manual Cash and UPI exp
     })
   );
 
-  // 2. Create UPI expense (with upiId, upiTxnRef, note)
+  // 2. Create UPI expense (with upiId, upiTxnRef, note, recurringMonthly)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_upi_1").set({
       userId: ALICE_UID,
@@ -89,6 +89,7 @@ test("Owner can create, list, partial update, and delete manual Cash and UPI exp
       upiTxnRef: "TXN987654321",
       note: "Morning espresso",
       occurredAt: occurred,
+      recurringMonthly: true,
       createdAt: created,
       updatedAt: created,
     })
@@ -99,13 +100,29 @@ test("Owner can create, list, partial update, and delete manual Cash and UPI exp
     aliceDb.collection("users").doc(ALICE_UID).collection("expenses").get()
   );
 
-  // 4. Partial update (preserve createdAt and userId)
+  // 4. Partial update (preserve createdAt and userId, toggle recurringMonthly)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_cash_1").update({
       title: "Fresh Market Groceries",
       amount: 260,
       note: "Paid cash",
+      recurringMonthly: true,
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject non-boolean recurringMonthly
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_bad_rec").set({
+      userId: ALICE_UID,
+      title: "Bad Recurring",
+      amount: 100,
+      category: "BILLS",
+      paymentSource: "CASH",
+      occurredAt: occurred,
+      recurringMonthly: "yes",
+      createdAt: created,
+      updatedAt: created,
     })
   );
 

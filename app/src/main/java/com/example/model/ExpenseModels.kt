@@ -103,6 +103,7 @@ data class Expense(
     val upiTxnRef: String? = null,
     val note: String? = null,
     val occurredAt: Long = 0L,
+    val recurringMonthly: Boolean = false,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -138,6 +139,29 @@ enum class PaymentFilter(val label: String) {
     CASH("Cash"),
     CARD_BANK("Card & Bank")
 }
+
+enum class LedgerPaymentFilter(val label: String) {
+    ALL("All"),
+    GPAY("GPay"),
+    PHONEPE("PhonePe"),
+    PAYTM("Paytm"),
+    NAVI("Navi"),
+    CASH("Cash"),
+    OTHER("Other")
+}
+
+enum class RecurringBillStatus {
+    DUE_NOW,
+    UPCOMING,
+    PAID_THIS_MONTH
+}
+
+data class RecurringBillItem(
+    val latestExpense: Expense,
+    val dueDayOfMonth: Int,
+    val nextDueMillis: Long,
+    val status: RecurringBillStatus
+)
 
 enum class BudgetAlertStatus {
     HEALTHY,

@@ -14,6 +14,12 @@
     <string name="nav_budgets">Budgets</string>
     <string name="action_add_cash_manual">Add Cash / Manual</string>
     <string name="action_pay_upi">Pay via UPI</string>
+    <string name="shortcut_upi_short">Pay via UPI</string>
+    <string name="shortcut_upi_long">Pay via UPI &amp; Auto-Log</string>
+    <string name="shortcut_cash_short">Add Cash</string>
+    <string name="shortcut_cash_long">Add Cash / Manual Expense</string>
+    <string name="scan_qr">Scan QR</string>
+    <string name="export_csv">Export CSV</string>
     <string name="currency_symbol">₹</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
 </resources>

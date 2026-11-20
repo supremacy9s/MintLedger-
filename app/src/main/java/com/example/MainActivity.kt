@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,6 +27,7 @@ import com.example.data.FirestoreExpenseRepository
 import com.example.data.local.LOCAL_USER_ID
 import com.example.data.local.MintLedgerDatabase
 import com.example.data.local.RoomExpenseRepository
+import com.example.ui.AppLaunchAction
 import com.example.ui.MainAppShell
 import com.example.ui.theme.MintLedgerTheme
 import com.example.viewmodel.ExpenseTrackerViewModel
@@ -37,14 +39,38 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private var pendingLaunchAction by mutableStateOf<AppLaunchAction?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureFirebaseInitialized()
+        if (savedInstanceState == null) {
+            pendingLaunchAction = parseLaunchAction(intent)
+        }
         runCatching { enableEdgeToEdge() }
         setContent {
             MintLedgerTheme {
-                AppNavigation()
+                AppNavigation(
+                    launchAction = pendingLaunchAction,
+                    onConsumeLaunchAction = { pendingLaunchAction = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseLaunchAction(intent)?.let { action ->
+            pendingLaunchAction = action
+        }
+    }
+
+    private fun parseLaunchAction(intent: Intent?): AppLaunchAction? {
+        return when (intent?.action) {
+            ACTION_SHORTCUT_PAY_UPI -> AppLaunchAction.PAY_UPI
+            ACTION_SHORTCUT_ADD_CASH -> AppLaunchAction.ADD_CASH
+            else -> null
         }
     }
 
@@ -60,10 +86,19 @@ class MainActivity : ComponentActivity() {
             FirebaseApp.initializeApp(this, options)
         }
     }
+
+    companion object {
+        const val ACTION_SHORTCUT_PAY_UPI = "com.example.ACTION_SHORTCUT_PAY_UPI"
+        const val ACTION_SHORTCUT_ADD_CASH = "com.example.ACTION_SHORTCUT_ADD_CASH"
+    }
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
+fun AppNavigation(
+    auth: FirebaseAuth = Firebase.auth,
+    launchAction: AppLaunchAction? = null,
+    onConsumeLaunchAction: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -120,6 +155,8 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
             isSignedIn = user != null,
             userEmail = user?.email,
             userDisplayName = user?.displayName,
+            launchAction = launchAction,
+            onConsumeLaunchAction = onConsumeLaunchAction,
             onSignedOut = { }
         )
     }
