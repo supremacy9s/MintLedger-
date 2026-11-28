@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,7 +24,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
+import com.example.data.AppThemeMode
 import com.example.data.FirestoreExpenseRepository
+import com.example.data.UserPreferencesRepository
 import com.example.data.local.LOCAL_USER_ID
 import com.example.data.local.MintLedgerDatabase
 import com.example.data.local.RoomExpenseRepository
@@ -44,12 +47,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureFirebaseInitialized()
+        val preferencesRepo = UserPreferencesRepository.getInstance(this)
         if (savedInstanceState == null) {
             pendingLaunchAction = parseLaunchAction(intent)
         }
         runCatching { enableEdgeToEdge() }
         setContent {
-            MintLedgerTheme {
+            val prefs by preferencesRepo.preferencesFlow.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when (prefs.themeMode) {
+                AppThemeMode.SYSTEM -> systemDark
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            MintLedgerTheme(darkTheme = useDarkTheme) {
                 AppNavigation(
                     launchAction = pendingLaunchAction,
                     onConsumeLaunchAction = { pendingLaunchAction = null }

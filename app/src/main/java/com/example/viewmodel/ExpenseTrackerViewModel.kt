@@ -2,12 +2,14 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ExpenseRepository
 import com.example.data.FirestoreExpenseRepository
 import com.example.data.LocalToCloudSync
+import com.example.data.UserPreferencesRepository
 import com.example.data.local.LOCAL_USER_ID
 import com.example.data.local.LocalLedgerDao
 import com.example.model.AnalyticsPeriod
@@ -23,11 +25,13 @@ import com.example.model.PaymentSource
 import com.example.model.PendingUpiDraft
 import com.example.model.RecurringBillItem
 import com.example.model.UiState
+import com.example.upi.UpiAutoDetectionCoordinator
 import com.example.upi.UpiLauncherService
 import com.example.upi.UpiPaymentOutcome
 import com.example.util.AnalyticsCalculator
 import com.example.util.CsvExporter
 import com.example.util.Formatters
+import com.example.util.JsonBackupManager
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -40,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -62,6 +67,14 @@ class ExpenseTrackerViewModel(
 ) : ViewModel() {
 
     val expensesState: StateFlow<UiState<List<Expense>>> = repository.observeExpenses(currentUserId)
+        .onEach { cloudExpenses ->
+            val dao = localSyncDao
+            if (currentUserId != LOCAL_USER_ID && dao != null) {
+                runCatching {
+                    LocalToCloudSync.mirrorCloudExpensesToLocal(cloudExpenses, dao)
+                }
+            }
+        }
         .map<List<Expense>, UiState<List<Expense>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -79,6 +92,14 @@ class ExpenseTrackerViewModel(
         )
 
     val budgetsState: StateFlow<UiState<List<CategoryBudget>>> = repository.observeBudgets(currentUserId)
+        .onEach { cloudBudgets ->
+            val dao = localSyncDao
+            if (currentUserId != LOCAL_USER_ID && dao != null) {
+                runCatching {
+                    LocalToCloudSync.mirrorCloudBudgetsToLocal(cloudBudgets, dao)
+                }
+            }
+        }
         .map<List<CategoryBudget>, UiState<List<CategoryBudget>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -113,17 +134,32 @@ class ExpenseTrackerViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     private val _snackbarChannel = Channel<String>(Channel.BUFFERED)
     val snackbarEvents: Flow<String> = _snackbarChannel.receiveAsFlow()
 
     init {
+        viewModelScope.launch {
+            UpiAutoDetectionCoordinator.autoLoggedEvents.collect { autoExpense ->
+                val formatted = Formatters.formatInr(autoExpense.amount)
+                val appLabel = autoExpense.resolvedPaymentSource().shortLabel
+                _snackbarChannel.trySend(
+                    "Auto-detected $formatted to ${autoExpense.title} via $appLabel (Verified ⓘ)"
+                )
+            }
+        }
+
         if (currentUserId != LOCAL_USER_ID && localSyncDao != null && repository is FirestoreExpenseRepository) {
             viewModelScope.launch {
+                _isSyncing.value = true
                 val summary = LocalToCloudSync.syncPendingRecords(
                     uid = currentUserId,
                     dao = localSyncDao,
                     firestoreRepo = repository
                 )
+                _isSyncing.value = false
                 if (summary.totalSynced > 0 && summary.failedCount == 0) {
                     val parts = buildList {
                         if (summary.syncedExpenses > 0) {
@@ -134,6 +170,10 @@ class ExpenseTrackerViewModel(
                         }
                     }.joinToString(" & ")
                     _snackbarChannel.trySend("Synced $parts to your Google account")
+                } else if (summary.totalPulled > 0 && summary.failedCount == 0) {
+                    _snackbarChannel.trySend(
+                        "Restored ${summary.totalPulled} cloud item(s) from your Google account"
+                    )
                 } else if (summary.totalSynced > 0 && summary.failedCount > 0) {
                     _snackbarChannel.trySend(
                         "Synced ${summary.totalSynced} local item(s); ${summary.failedCount} could not sync yet"
@@ -350,10 +390,166 @@ class ExpenseTrackerViewModel(
         }
     }
 
+    fun simulateAutoUpiNotification(context: Context) {
+        viewModelScope.launch {
+            val res = UpiAutoDetectionCoordinator.simulateTestNotification(context)
+            res.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Could not simulate UPI notification")
+            }
+        }
+    }
+
+    fun exportJsonBackupToUri(
+        context: Context,
+        uri: Uri,
+        dao: LocalLedgerDao,
+        preferencesRepo: UserPreferencesRepository
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val activeExpenses = (expensesState.value as? UiState.Success)?.data.orEmpty()
+            val activeBudgets = (budgetsState.value as? UiState.Success)?.data.orEmpty()
+            val prefs = preferencesRepo.preferencesFlow.value
+            val result = JsonBackupManager.exportBackupToUri(
+                context = context,
+                uri = uri,
+                activeExpenses = activeExpenses,
+                activeBudgets = activeBudgets,
+                dao = dao,
+                preferences = prefs
+            )
+            _isSaving.value = false
+            result.onSuccess { count ->
+                _snackbarChannel.trySend("Saved JSON backup ($count transaction${if (count == 1) "" else "s"} + budgets & settings)")
+            }.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Could not save JSON backup")
+            }
+        }
+    }
+
+    fun shareJsonBackup(
+        context: Context,
+        dao: LocalLedgerDao,
+        preferencesRepo: UserPreferencesRepository
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val activeExpenses = (expensesState.value as? UiState.Success)?.data.orEmpty()
+            val activeBudgets = (budgetsState.value as? UiState.Success)?.data.orEmpty()
+            val prefs = preferencesRepo.preferencesFlow.value
+            val result = JsonBackupManager.shareBackupFile(
+                context = context,
+                activeExpenses = activeExpenses,
+                activeBudgets = activeBudgets,
+                dao = dao,
+                preferences = prefs
+            )
+            _isSaving.value = false
+            result.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Could not share JSON backup")
+            }
+        }
+    }
+
+    fun restoreJsonBackupFromUri(
+        context: Context,
+        uri: Uri,
+        dao: LocalLedgerDao,
+        preferencesRepo: UserPreferencesRepository
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val activeExpenses = (expensesState.value as? UiState.Success)?.data.orEmpty()
+            val firestoreRepo = repository as? FirestoreExpenseRepository
+            val result = JsonBackupManager.restoreBackupFromUri(
+                context = context,
+                uri = uri,
+                activeExpenses = activeExpenses,
+                dao = dao,
+                preferencesRepo = preferencesRepo,
+                currentUserId = currentUserId,
+                firestoreRepo = firestoreRepo
+            )
+            _isSaving.value = false
+            result.onSuccess { summary ->
+                val msg = buildString {
+                    append("Restored ${summary.importedExpenses} transaction(s)")
+                    if (summary.importedBudgets > 0) {
+                        append(", ${summary.importedBudgets} budget(s)")
+                    }
+                    if (summary.settingsRestored) {
+                        append(" & settings")
+                    }
+                    if (summary.skippedDuplicateExpenses > 0) {
+                        append(" (${summary.skippedDuplicateExpenses} duplicate(s) skipped)")
+                    }
+                    if (summary.syncedToCloudCount > 0) {
+                        append(" • Synced to Google")
+                    }
+                }
+                _snackbarChannel.trySend(msg)
+            }.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to restore JSON backup")
+            }
+        }
+    }
+
+    fun syncWithGoogleAccountNow(dao: LocalLedgerDao) {
+        val firestoreRepo = repository as? FirestoreExpenseRepository
+        if (currentUserId == LOCAL_USER_ID || firestoreRepo == null) {
+            _snackbarChannel.trySend("Sign in with Google first to sync with the cloud")
+            return
+        }
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val summary = LocalToCloudSync.syncPendingRecords(
+                uid = currentUserId,
+                dao = dao,
+                firestoreRepo = firestoreRepo
+            )
+            _isSyncing.value = false
+            when {
+                summary.failedCount > 0 -> {
+                    _snackbarChannel.trySend(
+                        "Sync finished with ${summary.failedCount} error(s) (${summary.totalSynced} uploaded, ${summary.totalPulled} restored)"
+                    )
+                }
+                summary.totalSynced > 0 || summary.totalPulled > 0 -> {
+                    _snackbarChannel.trySend(
+                        "Google Sync complete: ${summary.totalSynced} uploaded, ${summary.totalPulled} restored to device"
+                    )
+                }
+                else -> {
+                    val total = (expensesState.value as? UiState.Success)?.data?.size ?: 0
+                    _snackbarChannel.trySend(
+                        "Google Cloud Sync up to date ($total transaction${if (total == 1) "" else "s"} backed up)"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearLocalDeviceData(dao: LocalLedgerDao) {
+        viewModelScope.launch {
+            runCatching {
+                dao.clearAllExpenses()
+                dao.clearAllBudgets()
+            }.onSuccess {
+                _snackbarChannel.trySend("Cleared local expenses and budgets on this device")
+            }.onFailure { err ->
+                _snackbarChannel.trySend(err.localizedMessage ?: "Failed to clear local data")
+            }
+        }
+    }
+
     fun deleteExpense(expenseId: String, onComplete: () -> Unit) {
         viewModelScope.launch {
             _isSaving.value = true
             val result = repository.deleteExpense(currentUserId, expenseId)
+            if (result.isSuccess && localSyncDao != null) {
+                runCatching { localSyncDao.deleteExpenseById(expenseId) }
+            }
             _isSaving.value = false
             result.onSuccess {
                 onComplete()
@@ -461,6 +657,9 @@ class ExpenseTrackerViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             val res = repository.deleteBudget(currentUserId, categoryKey)
+            if (res.isSuccess && localSyncDao != null) {
+                runCatching { localSyncDao.deleteBudgetByCategory(categoryKey) }
+            }
             _isSaving.value = false
             res.onSuccess {
                 onComplete()

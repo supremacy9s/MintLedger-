@@ -24,7 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.rounded.FilterAltOff
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Repeat
@@ -35,6 +38,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -45,6 +52,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,11 +76,15 @@ import com.example.model.CategoryBudget
 import com.example.model.Expense
 import com.example.model.ExpenseCategory
 import com.example.model.InstalledUpiApp
+import com.example.model.LedgerDateFilterMode
+import com.example.model.LedgerDateFilterState
 import com.example.model.LedgerPaymentFilter
 import com.example.model.PaymentSource
 import com.example.model.RecurringBillItem
 import com.example.model.RecurringBillStatus
 import com.example.model.UiState
+import com.example.ui.components.VerifiedExpenseBadge
+import com.example.ui.components.VerifiedExpenseInfoDialog
 import com.example.ui.theme.DarkEmeraldPrimaryContainer
 import com.example.ui.theme.OverspendCoral
 import com.example.ui.theme.OverspendCoralBg
@@ -82,7 +95,10 @@ import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberBg
 import com.example.util.AnalyticsCalculator
 import com.example.util.Formatters
+import java.util.Calendar
+import java.util.TimeZone
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     expensesState: UiState<List<Expense>>,
@@ -105,6 +121,10 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var dateFilterState by remember { mutableStateOf(LedgerDateFilterState()) }
+    var showSingleDatePicker by remember { mutableStateOf(false) }
+    var showDateRangePicker by remember { mutableStateOf(false) }
+    var verifiedInfoExpense by remember { mutableStateOf<Expense?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -152,14 +172,19 @@ fun DashboardScreen(
                     allExpenses,
                     activePaymentFilter,
                     activeCategoryFilter,
-                    searchQuery
+                    searchQuery,
+                    dateFilterState
                 ) {
                     AnalyticsCalculator.filterExpensesForLedger(
                         expenses = allExpenses,
                         paymentFilter = activePaymentFilter,
                         categoryFilter = activeCategoryFilter,
-                        searchQuery = searchQuery
+                        searchQuery = searchQuery,
+                        dateFilter = dateFilterState
                     )
+                }
+                val filteredTotalAmount = remember(filteredExpenses) {
+                    filteredExpenses.sumOf { it.amount }
                 }
                 val groupedByDay = remember(filteredExpenses) {
                     filteredExpenses.groupBy { Formatters.formatDayHeader(it.occurredAt) }
@@ -176,7 +201,14 @@ fun DashboardScreen(
                 }
                 val hasActiveFilters = searchQuery.isNotBlank() ||
                     activePaymentFilter != LedgerPaymentFilter.ALL ||
-                    activeCategoryFilter != null
+                    activeCategoryFilter != null ||
+                    dateFilterState.isActive
+
+                val resetAllFilters = {
+                    searchQuery = ""
+                    dateFilterState = LedgerDateFilterState()
+                    onClearFilters()
+                }
 
                 LazyColumn(
                     modifier = Modifier
@@ -227,7 +259,13 @@ fun DashboardScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Search merchant, note, or amount") },
+                                placeholder = {
+                                    Text(
+                                        text = "Search merchant, note, amount, or date (e.g. 28 Nov)",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
@@ -235,14 +273,30 @@ fun DashboardScreen(
                                     )
                                 },
                                 trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (searchQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { searchQuery = "" },
+                                                modifier = Modifier.testTag("clear_search_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Clear search"
+                                                )
+                                            }
+                                        }
                                         IconButton(
-                                            onClick = { searchQuery = "" },
-                                            modifier = Modifier.testTag("clear_search_button")
+                                            onClick = { showSingleDatePicker = true },
+                                            modifier = Modifier.testTag("search_bar_calendar_button")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Clear search"
+                                                imageVector = Icons.Rounded.CalendarMonth,
+                                                contentDescription = "Filter by calendar date",
+                                                tint = if (dateFilterState.isActive) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
                                             )
                                         }
                                     }
@@ -254,6 +308,83 @@ fun DashboardScreen(
                                     .testTag("dashboard_search_input")
                             )
 
+                            // Date Filter Chips row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LedgerDateFilterMode.entries.forEach { mode ->
+                                    val isSelected = dateFilterState.mode == mode
+                                    val chipLabel = when (mode) {
+                                        LedgerDateFilterMode.SINGLE_DATE -> {
+                                            val sel = dateFilterState.selectedDateMillis
+                                            if (isSelected && sel != null) {
+                                                Formatters.formatShortDate(sel)
+                                            } else {
+                                                mode.label
+                                            }
+                                        }
+                                        LedgerDateFilterMode.CUSTOM_RANGE -> {
+                                            val start = dateFilterState.rangeStartMillis
+                                            val end = dateFilterState.rangeEndMillis
+                                            if (isSelected && start != null && end != null) {
+                                                Formatters.formatShortDateRange(start, end)
+                                            } else {
+                                                mode.label
+                                            }
+                                        }
+                                        else -> mode.label
+                                    }
+
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            when (mode) {
+                                                LedgerDateFilterMode.SINGLE_DATE -> {
+                                                    showSingleDatePicker = true
+                                                }
+                                                LedgerDateFilterMode.CUSTOM_RANGE -> {
+                                                    showDateRangePicker = true
+                                                }
+                                                else -> {
+                                                    dateFilterState = if (isSelected && mode != LedgerDateFilterMode.ALL) {
+                                                        LedgerDateFilterState()
+                                                    } else {
+                                                        LedgerDateFilterState(mode = mode)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        label = { Text(chipLabel) },
+                                        leadingIcon = when (mode) {
+                                            LedgerDateFilterMode.SINGLE_DATE -> {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CalendarMonth,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            LedgerDateFilterMode.CUSTOM_RANGE -> {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DateRange,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            else -> null
+                                        },
+                                        modifier = Modifier.testTag("dashboard_date_filter_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            // Payment Method Filter Chips row
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -263,13 +394,22 @@ fun DashboardScreen(
                                 LedgerPaymentFilter.entries.forEach { filter ->
                                     FilterChip(
                                         selected = activePaymentFilter == filter,
-                                        onClick = { onSelectPaymentFilter(filter) },
+                                        onClick = {
+                                            onSelectPaymentFilter(
+                                                if (activePaymentFilter == filter && filter != LedgerPaymentFilter.ALL) {
+                                                    LedgerPaymentFilter.ALL
+                                                } else {
+                                                    filter
+                                                }
+                                            )
+                                        },
                                         label = { Text(filter.label) },
                                         modifier = Modifier.testTag("dashboard_filter_${filter.name.lowercase()}")
                                     )
                                 }
                             }
 
+                            // Category Filter Chips row
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -306,6 +446,14 @@ fun DashboardScreen(
                                     )
                                 }
                             }
+
+                            if (hasActiveFilters) {
+                                FilteredLedgerSummaryBar(
+                                    matchedCount = filteredExpenses.size,
+                                    totalFilteredAmount = filteredTotalAmount,
+                                    onResetAll = resetAllFilters
+                                )
+                            }
                         }
                     }
 
@@ -314,10 +462,7 @@ fun DashboardScreen(
                             EmptyLedgerCard(
                                 hasAnyExpenses = allExpenses.isNotEmpty(),
                                 hasActiveFilters = hasActiveFilters,
-                                onClearFilters = {
-                                    searchQuery = ""
-                                    onClearFilters()
-                                },
+                                onClearFilters = resetAllFilters,
                                 onOpenManualAdd = onOpenManualAdd,
                                 onOpenUpiPay = { onOpenUpiPay(PaymentSource.GPAY) }
                             )
@@ -351,7 +496,8 @@ fun DashboardScreen(
                             ) { expense ->
                                 ExpenseTransactionRow(
                                     expense = expense,
-                                    onClick = { onEditExpense(expense) }
+                                    onClick = { onEditExpense(expense) },
+                                    onShowVerifiedInfo = { verifiedInfoExpense = expense }
                                 )
                             }
                         }
@@ -359,6 +505,180 @@ fun DashboardScreen(
 
                     item { Spacer(modifier = Modifier.height(72.dp)) }
                 }
+            }
+        }
+    }
+
+    if (showSingleDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = dateFilterState.selectedDateMillis ?: System.currentTimeMillis()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showSingleDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pickedUtc = datePickerState.selectedDateMillis
+                        if (pickedUtc != null) {
+                            dateFilterState = LedgerDateFilterState(
+                                mode = LedgerDateFilterMode.SINGLE_DATE,
+                                selectedDateMillis = utcPickerMillisToLocalNoon(pickedUtc)
+                            )
+                        }
+                        showSingleDatePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_single_date_picker")
+                ) {
+                    Text("Apply Date")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (dateFilterState.mode == LedgerDateFilterMode.SINGLE_DATE) {
+                        TextButton(
+                            onClick = {
+                                dateFilterState = LedgerDateFilterState()
+                                showSingleDatePicker = false
+                            }
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    TextButton(onClick = { showSingleDatePicker = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showDateRangePicker) {
+        val rangePickerState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = dateFilterState.rangeStartMillis,
+            initialSelectedEndDateMillis = dateFilterState.rangeEndMillis
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDateRangePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val startUtc = rangePickerState.selectedStartDateMillis
+                        val endUtc = rangePickerState.selectedEndDateMillis ?: startUtc
+                        if (startUtc != null && endUtc != null) {
+                            dateFilterState = LedgerDateFilterState(
+                                mode = LedgerDateFilterMode.CUSTOM_RANGE,
+                                rangeStartMillis = utcPickerMillisToLocalNoon(startUtc),
+                                rangeEndMillis = utcPickerMillisToLocalNoon(endUtc)
+                            )
+                        }
+                        showDateRangePicker = false
+                    },
+                    enabled = rangePickerState.selectedStartDateMillis != null,
+                    modifier = Modifier.testTag("confirm_date_range_picker")
+                ) {
+                    Text("Apply Range")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (dateFilterState.mode == LedgerDateFilterMode.CUSTOM_RANGE) {
+                        TextButton(
+                            onClick = {
+                                dateFilterState = LedgerDateFilterState()
+                                showDateRangePicker = false
+                            }
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    TextButton(onClick = { showDateRangePicker = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = rangePickerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(460.dp)
+            )
+        }
+    }
+
+    val infoExpense = verifiedInfoExpense
+    if (infoExpense != null) {
+        VerifiedExpenseInfoDialog(
+            expense = infoExpense,
+            onDismiss = { verifiedInfoExpense = null }
+        )
+    }
+}
+
+private fun utcPickerMillisToLocalNoon(utcMillis: Long): Long {
+    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        timeInMillis = utcMillis
+    }
+    val localCal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+        set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+        set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+        set(Calendar.HOUR_OF_DAY, 12)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return localCal.timeInMillis
+}
+
+@Composable
+private fun FilteredLedgerSummaryBar(
+    matchedCount: Int,
+    totalFilteredAmount: Double,
+    onResetAll: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("filtered_ledger_summary_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "$matchedCount transaction${if (matchedCount == 1) "" else "s"} matched",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = "Filtered Total: ${Formatters.formatInr(totalFilteredAmount)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            TextButton(
+                onClick = onResetAll,
+                modifier = Modifier.testTag("reset_all_filters_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FilterAltOff,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Reset")
             }
         }
     }
@@ -757,7 +1077,8 @@ private fun QuickPayAndManualCard(
 @Composable
 private fun ExpenseTransactionRow(
     expense: Expense,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onShowVerifiedInfo: () -> Unit
 ) {
     val category = expense.resolvedCategory()
     val source = expense.resolvedPaymentSource()
@@ -825,6 +1146,11 @@ private fun ExpenseTransactionRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (expense.isAutoDetectedVerified()) {
+                        VerifiedExpenseBadge(
+                            onClickInfo = onShowVerifiedInfo
+                        )
+                    }
                     if (expense.recurringMonthly) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),

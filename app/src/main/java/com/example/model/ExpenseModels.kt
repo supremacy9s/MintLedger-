@@ -90,6 +90,13 @@ enum class PaymentSource(
     }
 }
 
+data class VerifiedDetectionInfo(
+    val title: String,
+    val explanation: String,
+    val sourceMethod: String,
+    val referenceId: String
+)
+
 @Keep
 @IgnoreExtraProperties
 data class Expense(
@@ -109,6 +116,37 @@ data class Expense(
 ) {
     fun resolvedCategory(): ExpenseCategory = ExpenseCategory.fromRaw(category)
     fun resolvedPaymentSource(): PaymentSource = PaymentSource.fromRaw(paymentSource)
+
+    fun isAutoDetectedVerified(): Boolean =
+        !upiTxnRef.isNullOrBlank()
+
+    fun isNotificationAutoDetected(): Boolean =
+        upiTxnRef?.startsWith(AUTO_NOTIF_PREFIX) == true
+
+    fun verifiedDetectionInfo(): VerifiedDetectionInfo {
+        val src = resolvedPaymentSource().displayName
+        val rawRef = upiTxnRef.orEmpty()
+        return if (isNotificationAutoDetected()) {
+            val cleanRef = rawRef.removePrefix(AUTO_NOTIF_PREFIX).ifBlank { "AUTO" }
+            VerifiedDetectionInfo(
+                title = "Verified Auto-Detected Payment",
+                explanation = "This amount, payee, and payment method were captured automatically by MintLedger from a $src payment notification on your device rather than typed manually.",
+                sourceMethod = "$src Notification Auto-Detect",
+                referenceId = cleanRef
+            )
+        } else {
+            VerifiedDetectionInfo(
+                title = "Verified UPI Payment",
+                explanation = "This transaction was automatically logged after launching and completing a payment flow through $src.",
+                sourceMethod = "$src Direct UPI Callback",
+                referenceId = rawRef.ifBlank { "UPI-DIRECT" }
+            )
+        }
+    }
+
+    companion object {
+        const val AUTO_NOTIF_PREFIX = "AUTO-NOTIF-"
+    }
 }
 
 @Keep
@@ -133,6 +171,67 @@ enum class AnalyticsPeriod(val label: String) {
     YEARLY("Yearly")
 }
 
+enum class AnalyticsChartMode(val label: String) {
+    TREND("Trend"),
+    TIME_OF_DAY("Time of Day"),
+    DAY_OF_WEEK("Day of Week"),
+    CUMULATIVE("Cumulative")
+}
+
+enum class TimeOfDaySlot(
+    val shortLabel: String,
+    val rangeLabel: String
+) {
+    MORNING("Morning", "6 AM – 12 PM"),
+    AFTERNOON("Afternoon", "12 PM – 5 PM"),
+    EVENING("Evening", "5 PM – 9 PM"),
+    NIGHT("Night", "9 PM – 6 AM")
+}
+
+data class TimeOfDayBucket(
+    val slot: TimeOfDaySlot,
+    val amount: Double,
+    val count: Int,
+    val sharePercent: Float
+)
+
+data class DayOfWeekBucket(
+    val shortLabel: String,
+    val fullDayName: String,
+    val amount: Double,
+    val count: Int,
+    val sharePercent: Float,
+    val isWeekend: Boolean
+)
+
+data class CumulativeSpendPoint(
+    val label: String,
+    val fullLabel: String,
+    val currentCumulative: Double,
+    val previousCumulative: Double,
+    val bucketAmount: Double
+)
+
+data class MerchantSpendItem(
+    val merchantName: String,
+    val amount: Double,
+    val count: Int,
+    val sharePercent: Float,
+    val primaryCategory: ExpenseCategory
+)
+
+data class SpendingVelocityMetrics(
+    val dailyAverage: Double,
+    val projectedPeriodTotal: Double,
+    val activeDaysCount: Int,
+    val totalDaysInPeriod: Int,
+    val weekdaySpend: Double,
+    val weekendSpend: Double,
+    val weekendSharePercent: Float,
+    val peakDayLabel: String?,
+    val peakTimeSlotLabel: String?
+)
+
 enum class PaymentFilter(val label: String) {
     ALL("All"),
     UPI("UPI"),
@@ -148,6 +247,25 @@ enum class LedgerPaymentFilter(val label: String) {
     NAVI("Navi"),
     CASH("Cash"),
     OTHER("Other")
+}
+
+enum class LedgerDateFilterMode(val label: String) {
+    ALL("All Dates"),
+    TODAY("Today"),
+    LAST_7_DAYS("Last 7 Days"),
+    THIS_MONTH("This Month"),
+    SINGLE_DATE("Pick Date"),
+    CUSTOM_RANGE("Date Range")
+}
+
+data class LedgerDateFilterState(
+    val mode: LedgerDateFilterMode = LedgerDateFilterMode.ALL,
+    val selectedDateMillis: Long? = null,
+    val rangeStartMillis: Long? = null,
+    val rangeEndMillis: Long? = null
+) {
+    val isActive: Boolean
+        get() = mode != LedgerDateFilterMode.ALL
 }
 
 enum class RecurringBillStatus {
@@ -212,6 +330,12 @@ data class AnalyticsSummary(
     val transactionCount: Int,
     val topCategory: CategoryBreakdownItem?,
     val buckets: List<ChartBucket>,
+    val timeOfDayBuckets: List<TimeOfDayBucket> = emptyList(),
+    val dayOfWeekBuckets: List<DayOfWeekBucket> = emptyList(),
+    val cumulativePoints: List<CumulativeSpendPoint> = emptyList(),
+    val velocityMetrics: SpendingVelocityMetrics? = null,
+    val topMerchants: List<MerchantSpendItem> = emptyList(),
+    val largestExpenses: List<Expense> = emptyList(),
     val categoryBreakdown: List<CategoryBreakdownItem>,
     val paymentBreakdown: List<PaymentSourceBreakdownItem>
 )

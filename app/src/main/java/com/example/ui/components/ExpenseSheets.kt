@@ -84,6 +84,7 @@ import java.util.Calendar
 @Composable
 fun ManualExpenseSheet(
     existingExpense: Expense?,
+    defaultCategory: ExpenseCategory = ExpenseCategory.FOOD,
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onSave: (
@@ -110,8 +111,8 @@ fun ManualExpenseSheet(
             }.orEmpty()
         )
     }
-    var selectedCategory by remember(existingExpense) {
-        mutableStateOf(existingExpense?.resolvedCategory() ?: ExpenseCategory.FOOD)
+    var selectedCategory by remember(existingExpense, defaultCategory) {
+        mutableStateOf(existingExpense?.resolvedCategory() ?: defaultCategory)
     }
     var selectedPaymentSource by remember(existingExpense) {
         mutableStateOf(existingExpense?.resolvedPaymentSource() ?: PaymentSource.CASH)
@@ -127,6 +128,7 @@ fun ManualExpenseSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showVerifiedInfoDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -161,15 +163,25 @@ fun ManualExpenseSheet(
                     )
                 }
                 if (isEditing && existingExpense != null) {
-                    IconButton(
-                        onClick = { confirmDelete = true },
-                        modifier = Modifier.testTag("delete_expense_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete expense",
-                            tint = MaterialTheme.colorScheme.error
-                        )
+                        if (existingExpense.isAutoDetectedVerified()) {
+                            VerifiedExpenseBadge(
+                                onClickInfo = { showVerifiedInfoDialog = true }
+                            )
+                        }
+                        IconButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.testTag("delete_expense_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete expense",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
             }
@@ -496,6 +508,13 @@ fun ManualExpenseSheet(
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("Keep") }
             }
+        )
+    }
+
+    if (showVerifiedInfoDialog && existingExpense != null) {
+        VerifiedExpenseInfoDialog(
+            expense = existingExpense,
+            onDismiss = { showVerifiedInfoDialog = false }
         )
     }
 }

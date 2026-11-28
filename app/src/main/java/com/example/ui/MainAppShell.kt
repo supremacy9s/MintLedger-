@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -74,6 +76,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.auth.signOutUser
+import com.example.data.UserPreferencesRepository
+import com.example.data.local.MintLedgerDatabase
 import com.example.model.CategoryBudget
 import com.example.model.Expense
 import com.example.model.PaymentSource
@@ -86,7 +90,9 @@ import com.example.ui.components.UpiPaySheet
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.BudgetsScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.upi.UpiLauncherService
+import com.example.util.JsonBackupManager
 import com.example.viewmodel.ExpenseTrackerViewModel
 
 enum class AppTab(
@@ -96,7 +102,8 @@ enum class AppTab(
 ) {
     LEDGER(R.string.nav_home, Icons.Rounded.ReceiptLong, Icons.Outlined.ReceiptLong),
     ANALYTICS(R.string.nav_analytics, Icons.Rounded.BarChart, Icons.Outlined.BarChart),
-    BUDGETS(R.string.nav_budgets, Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet)
+    BUDGETS(R.string.nav_budgets, Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    SETTINGS(R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 enum class AppLaunchAction {
@@ -118,6 +125,8 @@ fun MainAppShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val preferencesRepo = remember(context) { UserPreferencesRepository.getInstance(context) }
+    val preferences by preferencesRepo.preferencesFlow.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val expensesState by viewModel.expensesState.collectAsStateWithLifecycle()
@@ -131,6 +140,8 @@ fun MainAppShell(
     val recentUpiPayees by viewModel.recentUpiPayees.collectAsStateWithLifecycle()
     val ambiguousUpiPrompt by viewModel.ambiguousUpiPrompt.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val localDao = remember(context) { MintLedgerDatabase.getInstance(context).localLedgerDao() }
 
     val installedUpiApps = remember(context) { UpiLauncherService.detectUpiApps(context) }
 
@@ -152,6 +163,32 @@ fun MainAppShell(
         viewModel.handleUpiActivityResult(result.resultCode, result.data)
     }
 
+    val createJsonBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportJsonBackupToUri(
+                context = context,
+                uri = uri,
+                dao = localDao,
+                preferencesRepo = preferencesRepo
+            )
+        }
+    }
+
+    val openJsonRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreJsonBackupFromUri(
+                context = context,
+                uri = uri,
+                dao = localDao,
+                preferencesRepo = preferencesRepo
+            )
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -164,7 +201,7 @@ fun MainAppShell(
                 activeTab = AppTab.LEDGER
                 showManualSheet = false
                 upiAutoOpenScanner = false
-                upiSheetInitialSource = PaymentSource.GPAY
+                upiSheetInitialSource = preferences.defaultUpiSource
                 onConsumeLaunchAction()
             }
             AppLaunchAction.ADD_CASH -> {
@@ -354,6 +391,20 @@ fun MainAppShell(
                                     },
                                     modifier = Modifier.testTag("device_status_menu_item")
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.nav_settings)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showAccountMenu = false
+                                        activeTab = AppTab.SETTINGS
+                                    },
+                                    modifier = Modifier.testTag("settings_menu_item")
+                                )
                                 if (isSignedIn) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.sign_out)) },
@@ -475,7 +526,7 @@ fun MainAppShell(
                             },
                             onOpenQrScanner = {
                                 upiAutoOpenScanner = true
-                                upiSheetInitialSource = PaymentSource.GPAY
+                                upiSheetInitialSource = preferences.defaultUpiSource
                             },
                             onLogRecurringBill = viewModel::logRecurringBillNow,
                             onEditExpense = { expense ->
@@ -489,6 +540,9 @@ fun MainAppShell(
                         AppTab.ANALYTICS -> AnalyticsScreen(
                             controlState = analyticsControl,
                             summary = analyticsSummary,
+                            overallBudget = budgetEvaluations.firstOrNull {
+                                it.categoryKey == CategoryBudget.BUDGET_OVERALL_KEY
+                            },
                             onSelectPeriod = viewModel::setAnalyticsPeriod,
                             onShiftPeriod = viewModel::shiftAnalyticsPeriod,
                             onSelectPaymentFilter = viewModel::setAnalyticsPaymentFilter,
@@ -509,6 +563,51 @@ fun MainAppShell(
                             },
                             onStopRecurring = viewModel::stopRecurringBill
                         )
+
+                        AppTab.SETTINGS -> SettingsScreen(
+                            preferences = preferences,
+                            isSignedIn = isSignedIn,
+                            userEmail = userEmail,
+                            isSyncing = isSyncing,
+                            onSelectThemeMode = preferencesRepo::setThemeMode,
+                            onToggleAutoDetectUpi = preferencesRepo::setAutoDetectUpiNotifications,
+                            onSelectDefaultUpiSource = preferencesRepo::setDefaultUpiSource,
+                            onSelectDefaultCategory = preferencesRepo::setDefaultCategory,
+                            onSelectCurrencySymbol = preferencesRepo::setCurrencySymbol,
+                            onSimulateUpiNotification = {
+                                viewModel.simulateAutoUpiNotification(context)
+                            },
+                            onSaveJsonBackup = {
+                                createJsonBackupLauncher.launch(JsonBackupManager.defaultBackupFileName())
+                            },
+                            onShareJsonBackup = {
+                                viewModel.shareJsonBackup(
+                                    context = context,
+                                    dao = localDao,
+                                    preferencesRepo = preferencesRepo
+                                )
+                            },
+                            onRestoreJsonBackup = {
+                                openJsonRestoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onExportCsv = {
+                                viewModel.exportSelectedPeriodCsv(context)
+                            },
+                            onSyncWithGoogleNow = {
+                                viewModel.syncWithGoogleAccountNow(localDao)
+                            },
+                            onClearLocalData = {
+                                viewModel.clearLocalDeviceData(localDao)
+                            },
+                            onOpenSignIn = { showSignInDialog = true },
+                            onSignOut = {
+                                signOutUser(
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onSignOutComplete = onSignedOut
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -518,6 +617,7 @@ fun MainAppShell(
     if (showManualSheet) {
         ManualExpenseSheet(
             existingExpense = editingExpense,
+            defaultCategory = preferences.defaultCategory,
             isSaving = isSaving,
             onDismiss = {
                 showManualSheet = false

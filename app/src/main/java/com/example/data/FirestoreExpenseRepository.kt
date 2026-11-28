@@ -356,4 +356,49 @@ class FirestoreExpenseRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun fetchAllExpensesOnce(userId: String): Result<List<Expense>> {
+        val docPath = "users/$userId/expenses"
+        return try {
+            val uid = requireAuthorizedUid(userId)
+            val snapshot = db.collection("users")
+                .document(uid)
+                .collection("expenses")
+                .orderBy("occurredAt", Query.Direction.DESCENDING)
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                Expense::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAllBudgetsOnce(userId: String): Result<List<CategoryBudget>> {
+        val docPath = "users/$userId/budgets"
+        return try {
+            val uid = requireAuthorizedUid(userId)
+            val snapshot = db.collection("users")
+                .document(uid)
+                .collection("budgets")
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                CategoryBudget::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, docPath)
+            Result.failure(e)
+        }
+    }
 }

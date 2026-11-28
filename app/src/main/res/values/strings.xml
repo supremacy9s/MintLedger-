@@ -12,6 +12,9 @@
     <string name="nav_home">Ledger</string>
     <string name="nav_analytics">Analytics</string>
     <string name="nav_budgets">Budgets</string>
+    <string name="nav_settings">Settings</string>
+    <string name="upi_notification_service_label">MintLedger UPI Auto-Detect</string>
+    <string name="verified_badge">Verified</string>
     <string name="action_add_cash_manual">Add Cash / Manual</string>
     <string name="action_pay_upi">Pay via UPI</string>
     <string name="shortcut_upi_short">Pay via UPI</string>

@@ -1,7 +1,7 @@
 package com.example.upi
 
-import android.net.Uri
 import com.example.util.Formatters
+import java.net.URLDecoder
 import java.util.Locale
 
 data class UpiQrPayload(
@@ -17,14 +17,28 @@ object UpiQrParser {
         val raw = rawValue?.trim() ?: return null
         if (!raw.startsWith("upi://", ignoreCase = true)) return null
 
-        val normalized = "upi://" + raw.substring(6)
-        val uri = runCatching { Uri.parse(normalized) }.getOrNull() ?: return null
-        if (!uri.host.equals("pay", ignoreCase = true)) return null
+        val afterScheme = raw.substring(6)
+        val hostPart = afterScheme.substringBefore('?').substringBefore('/').trim()
+        if (!hostPart.equals("pay", ignoreCase = true)) return null
 
-        val pa = uri.getQueryParameter("pa")?.trim().orEmpty()
+        val queryPart = afterScheme.substringAfter('?', "")
+        if (queryPart.isEmpty()) return null
+
+        val params = mutableMapOf<String, String>()
+        for (pair in queryPart.split('&')) {
+            if (pair.isBlank()) continue
+            val key = pair.substringBefore('=').trim().lowercase(Locale.US)
+            val rawVal = pair.substringAfter('=', "")
+            val decoded = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+            if (key.isNotEmpty() && !params.containsKey(key)) {
+                params[key] = decoded
+            }
+        }
+
+        val pa = params["pa"]?.trim().orEmpty()
         if (!Formatters.isValidUpiId(pa)) return null
 
-        val rawPn = uri.getQueryParameter("pn")?.trim().orEmpty()
+        val rawPn = params["pn"]?.trim().orEmpty()
         val payeeName = if (rawPn.isNotEmpty()) {
             rawPn.take(120)
         } else {
@@ -37,13 +51,13 @@ object UpiQrParser {
                 .take(120)
         }
 
-        val amount = uri.getQueryParameter("am")
+        val amount = params["am"]
             ?.trim()
             ?.replace(",", "")
             ?.toDoubleOrNull()
             ?.takeIf { it > 0.0 && it <= 100_000_000.0 }
 
-        val note = uri.getQueryParameter("tn")
+        val note = params["tn"]
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.take(300)

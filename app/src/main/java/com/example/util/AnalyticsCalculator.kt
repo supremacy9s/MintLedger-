@@ -7,14 +7,22 @@ import com.example.model.BudgetEvaluation
 import com.example.model.CategoryBreakdownItem
 import com.example.model.CategoryBudget
 import com.example.model.ChartBucket
+import com.example.model.CumulativeSpendPoint
+import com.example.model.DayOfWeekBucket
 import com.example.model.Expense
 import com.example.model.ExpenseCategory
+import com.example.model.LedgerDateFilterMode
+import com.example.model.LedgerDateFilterState
 import com.example.model.LedgerPaymentFilter
+import com.example.model.MerchantSpendItem
 import com.example.model.PaymentFilter
 import com.example.model.PaymentSource
 import com.example.model.PaymentSourceBreakdownItem
 import com.example.model.RecurringBillItem
 import com.example.model.RecurringBillStatus
+import com.example.model.SpendingVelocityMetrics
+import com.example.model.TimeOfDayBucket
+import com.example.model.TimeOfDaySlot
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -38,7 +46,9 @@ object AnalyticsCalculator {
         expenses: List<Expense>,
         paymentFilter: LedgerPaymentFilter,
         categoryFilter: ExpenseCategory?,
-        searchQuery: String
+        searchQuery: String,
+        dateFilter: LedgerDateFilterState = LedgerDateFilterState(),
+        nowMillis: Long = System.currentTimeMillis()
     ): List<Expense> {
         val byPayment = when (paymentFilter) {
             LedgerPaymentFilter.ALL -> expenses
@@ -60,22 +70,103 @@ object AnalyticsCalculator {
             byPayment.filter { it.resolvedCategory() == categoryFilter }
         }
 
-        val q = searchQuery.trim().lowercase(Locale.getDefault())
-        if (q.isEmpty()) return byCategory
+        val byDate = filterByLedgerDate(byCategory, dateFilter, nowMillis)
 
-        return byCategory.filter { expense ->
+        val q = searchQuery.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) return byDate
+
+        return byDate.filter { expense ->
             val amtRaw = expense.amount.toString()
             val amtWhole = if (expense.amount % 1.0 == 0.0) expense.amount.toLong().toString() else ""
             val amtFormatted = Formatters.formatInr(expense.amount).lowercase(Locale.getDefault())
+            val searchableDate = Formatters.buildSearchableDateText(expense.occurredAt, nowMillis)
             expense.title.lowercase(Locale.getDefault()).contains(q) ||
                 (expense.note?.lowercase(Locale.getDefault())?.contains(q) == true) ||
                 (expense.upiId?.lowercase(Locale.getDefault())?.contains(q) == true) ||
+                (expense.upiTxnRef?.lowercase(Locale.getDefault())?.contains(q) == true) ||
                 expense.resolvedCategory().displayName.lowercase(Locale.getDefault()).contains(q) ||
                 expense.resolvedPaymentSource().displayName.lowercase(Locale.getDefault()).contains(q) ||
                 amtRaw.contains(q) ||
                 (amtWhole.isNotEmpty() && amtWhole.contains(q)) ||
-                amtFormatted.contains(q)
+                amtFormatted.contains(q) ||
+                searchableDate.contains(q)
         }
+    }
+
+    private fun filterByLedgerDate(
+        expenses: List<Expense>,
+        dateFilter: LedgerDateFilterState,
+        nowMillis: Long
+    ): List<Expense> {
+        return when (dateFilter.mode) {
+            LedgerDateFilterMode.ALL -> expenses
+
+            LedgerDateFilterMode.TODAY -> {
+                val (start, end) = resolveDayBounds(nowMillis)
+                expenses.filter { it.occurredAt in start..end }
+            }
+
+            LedgerDateFilterMode.LAST_7_DAYS -> {
+                val (_, endOfToday) = resolveDayBounds(nowMillis)
+                val startCal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    add(Calendar.DAY_OF_YEAR, -6)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                expenses.filter { it.occurredAt in startCal.timeInMillis..endOfToday }
+            }
+
+            LedgerDateFilterMode.THIS_MONTH -> {
+                val startCal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val endCal = (startCal.clone() as Calendar).apply {
+                    add(Calendar.MONTH, 1)
+                }
+                expenses.filter { it.occurredAt in startCal.timeInMillis until endCal.timeInMillis }
+            }
+
+            LedgerDateFilterMode.SINGLE_DATE -> {
+                val target = dateFilter.selectedDateMillis ?: return expenses
+                val (start, end) = resolveDayBounds(target)
+                expenses.filter { it.occurredAt in start..end }
+            }
+
+            LedgerDateFilterMode.CUSTOM_RANGE -> {
+                val rawStart = dateFilter.rangeStartMillis ?: return expenses
+                val rawEnd = dateFilter.rangeEndMillis ?: rawStart
+                val minMillis = minOf(rawStart, rawEnd)
+                val maxMillis = maxOf(rawStart, rawEnd)
+                val (start, _) = resolveDayBounds(minMillis)
+                val (_, end) = resolveDayBounds(maxMillis)
+                expenses.filter { it.occurredAt in start..end }
+            }
+        }
+    }
+
+    private fun resolveDayBounds(epochMillis: Long): Pair<Long, Long> {
+        val startCal = Calendar.getInstance().apply {
+            timeInMillis = epochMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val endCal = (startCal.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }
+        return startCal.timeInMillis to endCal.timeInMillis
     }
 
     fun filterExpensesForPeriod(
@@ -189,6 +280,26 @@ object AnalyticsCalculator {
         }
 
         val buckets = buildBuckets(period, startMillis, currentExpenses)
+        val prevBuckets = buildBuckets(period, prevStartMillis, prevExpenses)
+
+        val timeOfDayBuckets = buildTimeOfDayBuckets(currentExpenses, totalSpent)
+        val dayOfWeekBuckets = buildDayOfWeekBuckets(currentExpenses, totalSpent)
+        val cumulativePoints = buildCumulativePoints(buckets, prevBuckets)
+        val velocityMetrics = buildVelocityMetrics(
+            period = period,
+            periodOffset = periodOffset,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            nowMillis = nowMillis,
+            currentExpenses = currentExpenses,
+            totalSpent = totalSpent,
+            dayOfWeekBuckets = dayOfWeekBuckets,
+            timeOfDayBuckets = timeOfDayBuckets
+        )
+        val topMerchants = buildTopMerchants(currentExpenses, totalSpent)
+        val largestExpenses = currentExpenses
+            .sortedByDescending { it.amount }
+            .take(5)
 
         val (avgValue, avgLabel) = when (period) {
             AnalyticsPeriod.WEEKLY -> (totalSpent / 7.0) to "Daily Avg"
@@ -236,9 +347,176 @@ object AnalyticsCalculator {
             transactionCount = currentExpenses.size,
             topCategory = categoryBreakdown.firstOrNull(),
             buckets = buckets,
+            timeOfDayBuckets = timeOfDayBuckets,
+            dayOfWeekBuckets = dayOfWeekBuckets,
+            cumulativePoints = cumulativePoints,
+            velocityMetrics = velocityMetrics,
+            topMerchants = topMerchants,
+            largestExpenses = largestExpenses,
             categoryBreakdown = categoryBreakdown,
             paymentBreakdown = paymentBreakdown
         )
+    }
+
+    private fun buildTimeOfDayBuckets(
+        expenses: List<Expense>,
+        totalSpent: Double
+    ): List<TimeOfDayBucket> {
+        val cal = Calendar.getInstance()
+        val bySlot = expenses.groupBy { exp ->
+            cal.timeInMillis = exp.occurredAt
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            when (hour) {
+                in 6..11 -> TimeOfDaySlot.MORNING
+                in 12..16 -> TimeOfDaySlot.AFTERNOON
+                in 17..20 -> TimeOfDaySlot.EVENING
+                else -> TimeOfDaySlot.NIGHT
+            }
+        }
+        return TimeOfDaySlot.entries.map { slot ->
+            val list = bySlot[slot].orEmpty()
+            val sum = list.sumOf { it.amount }
+            TimeOfDayBucket(
+                slot = slot,
+                amount = sum,
+                count = list.size,
+                sharePercent = if (totalSpent > 0.0) ((sum / totalSpent) * 100.0).toFloat() else 0f
+            )
+        }
+    }
+
+    private fun buildDayOfWeekBuckets(
+        expenses: List<Expense>,
+        totalSpent: Double
+    ): List<DayOfWeekBucket> {
+        val dayConfigs = listOf(
+            Triple(Calendar.MONDAY, "Mon", "Monday"),
+            Triple(Calendar.TUESDAY, "Tue", "Tuesday"),
+            Triple(Calendar.WEDNESDAY, "Wed", "Wednesday"),
+            Triple(Calendar.THURSDAY, "Thu", "Thursday"),
+            Triple(Calendar.FRIDAY, "Fri", "Friday"),
+            Triple(Calendar.SATURDAY, "Sat", "Saturday"),
+            Triple(Calendar.SUNDAY, "Sun", "Sunday")
+        )
+        val cal = Calendar.getInstance()
+        val byDow = expenses.groupBy { exp ->
+            cal.timeInMillis = exp.occurredAt
+            cal.get(Calendar.DAY_OF_WEEK)
+        }
+        return dayConfigs.map { (calDay, shortLabel, fullName) ->
+            val list = byDow[calDay].orEmpty()
+            val sum = list.sumOf { it.amount }
+            val isWeekend = calDay == Calendar.SATURDAY || calDay == Calendar.SUNDAY
+            DayOfWeekBucket(
+                shortLabel = shortLabel,
+                fullDayName = fullName,
+                amount = sum,
+                count = list.size,
+                sharePercent = if (totalSpent > 0.0) ((sum / totalSpent) * 100.0).toFloat() else 0f,
+                isWeekend = isWeekend
+            )
+        }
+    }
+
+    private fun buildCumulativePoints(
+        currentBuckets: List<ChartBucket>,
+        prevBuckets: List<ChartBucket>
+    ): List<CumulativeSpendPoint> {
+        var runningCurrent = 0.0
+        var runningPrev = 0.0
+        val maxSize = currentBuckets.size
+        return (0 until maxSize).map { idx ->
+            val curBucket = currentBuckets[idx]
+            val prevAmount = prevBuckets.getOrNull(idx)?.amount ?: 0.0
+            runningCurrent += curBucket.amount
+            runningPrev += prevAmount
+            CumulativeSpendPoint(
+                label = curBucket.label,
+                fullLabel = curBucket.fullLabel,
+                currentCumulative = runningCurrent,
+                previousCumulative = runningPrev,
+                bucketAmount = curBucket.amount
+            )
+        }
+    }
+
+    private fun buildVelocityMetrics(
+        period: AnalyticsPeriod,
+        periodOffset: Int,
+        startMillis: Long,
+        endMillis: Long,
+        nowMillis: Long,
+        currentExpenses: List<Expense>,
+        totalSpent: Double,
+        dayOfWeekBuckets: List<DayOfWeekBucket>,
+        timeOfDayBuckets: List<TimeOfDayBucket>
+    ): SpendingVelocityMetrics {
+        val millisPerDay = 86_400_000L
+        val totalDays = ((endMillis - startMillis) / millisPerDay).toInt().coerceAtLeast(1)
+        val elapsedDays = if (periodOffset == 0 && nowMillis in startMillis until endMillis) {
+            (((nowMillis - startMillis) / millisPerDay).toInt() + 1).coerceIn(1, totalDays)
+        } else {
+            totalDays
+        }
+
+        val dailyBurn = totalSpent / elapsedDays.toDouble()
+        val projectedTotal = if (periodOffset == 0) {
+            dailyBurn * totalDays.toDouble()
+        } else {
+            totalSpent
+        }
+
+        val cal = Calendar.getInstance()
+        val activeDays = currentExpenses.map { exp ->
+            cal.timeInMillis = exp.occurredAt
+            "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}"
+        }.distinct().size
+
+        val weekendSpend = dayOfWeekBuckets.filter { it.isWeekend }.sumOf { it.amount }
+        val weekdaySpend = (totalSpent - weekendSpend).coerceAtLeast(0.0)
+        val weekendShare = if (totalSpent > 0.0) ((weekendSpend / totalSpent) * 100.0).toFloat() else 0f
+
+        val peakDay = dayOfWeekBuckets.maxByOrNull { it.amount }?.takeIf { it.amount > 0.0 }?.fullDayName
+        val peakSlot = timeOfDayBuckets.maxByOrNull { it.amount }?.takeIf { it.amount > 0.0 }?.slot?.shortLabel
+
+        return SpendingVelocityMetrics(
+            dailyAverage = dailyBurn,
+            projectedPeriodTotal = projectedTotal,
+            activeDaysCount = activeDays,
+            totalDaysInPeriod = totalDays,
+            weekdaySpend = weekdaySpend,
+            weekendSpend = weekendSpend,
+            weekendSharePercent = weekendShare,
+            peakDayLabel = peakDay,
+            peakTimeSlotLabel = peakSlot
+        )
+    }
+
+    private fun buildTopMerchants(
+        expenses: List<Expense>,
+        totalSpent: Double
+    ): List<MerchantSpendItem> {
+        if (expenses.isEmpty()) return emptyList()
+        return expenses
+            .groupBy { it.title.trim().lowercase(Locale.getDefault()) }
+            .values
+            .mapNotNull { list ->
+                val first = list.firstOrNull() ?: return@mapNotNull null
+                val sum = list.sumOf { it.amount }
+                val primaryCategory = list
+                    .groupBy { it.resolvedCategory() }
+                    .maxByOrNull { (_, items) -> items.size }
+                    ?.key ?: first.resolvedCategory()
+                MerchantSpendItem(
+                    merchantName = first.title.trim(),
+                    amount = sum,
+                    count = list.size,
+                    sharePercent = if (totalSpent > 0.0) ((sum / totalSpent) * 100.0).toFloat() else 0f,
+                    primaryCategory = primaryCategory
+                )
+            }
+            .sortedByDescending { it.amount }
+            .take(5)
     }
 
     fun currentMonthBounds(nowMillis: Long = System.currentTimeMillis()): Pair<Long, Long> {

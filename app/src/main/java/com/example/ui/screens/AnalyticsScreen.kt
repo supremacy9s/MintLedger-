@@ -14,17 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -54,12 +57,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AnalyticsChartMode
 import com.example.model.AnalyticsPeriod
 import com.example.model.AnalyticsSummary
+import com.example.model.BudgetEvaluation
+import com.example.model.Expense
+import com.example.model.MerchantSpendItem
 import com.example.model.PaymentFilter
+import com.example.model.SpendingVelocityMetrics
 import com.example.ui.components.CategoryDonutChart
+import com.example.ui.components.CumulativeSpendLineChart
+import com.example.ui.components.DayOfWeekSpendChart
 import com.example.ui.components.InteractiveSpendBarChart
 import com.example.ui.components.PaymentSourceProportionalBar
+import com.example.ui.components.TimeOfDaySpendChart
+import com.example.ui.components.VerifiedExpenseBadge
+import com.example.ui.components.VerifiedExpenseInfoDialog
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.OverspendCoral
 import com.example.ui.theme.OverspendCoralBg
@@ -67,22 +80,31 @@ import com.example.ui.theme.TabularAmountSmall
 import com.example.ui.theme.TabularAmountTitle
 import com.example.util.Formatters
 import com.example.viewmodel.AnalyticsControlState
+import java.util.Calendar
 import kotlin.math.abs
 
 @Composable
 fun AnalyticsScreen(
     controlState: AnalyticsControlState,
     summary: AnalyticsSummary?,
+    overallBudget: BudgetEvaluation?,
     onSelectPeriod: (AnalyticsPeriod) -> Unit,
     onShiftPeriod: (Int) -> Unit,
     onSelectPaymentFilter: (PaymentFilter) -> Unit,
     onExportCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedBarIndex by remember { mutableStateOf<Int?>(null) }
+    var activeChartMode by remember { mutableStateOf(AnalyticsChartMode.TREND) }
+    var selectedChartIndex by remember { mutableStateOf<Int?>(null) }
+    var verifiedInfoExpense by remember { mutableStateOf<Expense?>(null) }
 
-    LaunchedEffect(controlState.period, controlState.periodOffset, controlState.paymentFilter) {
-        selectedBarIndex = null
+    LaunchedEffect(
+        controlState.period,
+        controlState.periodOffset,
+        controlState.paymentFilter,
+        activeChartMode
+    ) {
+        selectedChartIndex = null
     }
 
     Box(
@@ -232,6 +254,7 @@ fun AnalyticsScreen(
                     }
                 }
 
+                // Multi-View Chart Card with Switcher
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -249,22 +272,69 @@ fun AnalyticsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${controlState.period.label} Spend Trend",
+                                    text = when (activeChartMode) {
+                                        AnalyticsChartMode.TREND -> "${controlState.period.label} Spend Trend"
+                                        AnalyticsChartMode.TIME_OF_DAY -> "Spend by Time of Day"
+                                        AnalyticsChartMode.DAY_OF_WEEK -> "Spend by Day of Week"
+                                        AnalyticsChartMode.CUMULATIVE -> "Cumulative Pacing vs Prev"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Tap bar to inspect",
+                                    text = "Tap to inspect",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
-                            InteractiveSpendBarChart(
-                                buckets = summary.buckets,
-                                selectedIndex = selectedBarIndex,
-                                onSelectIndex = { selectedBarIndex = it }
-                            )
+                            // Chart Mode Switcher Chips
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AnalyticsChartMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = activeChartMode == mode,
+                                        onClick = { activeChartMode = mode },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier.testTag("chart_mode_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            when (activeChartMode) {
+                                AnalyticsChartMode.TREND -> {
+                                    InteractiveSpendBarChart(
+                                        buckets = summary.buckets,
+                                        selectedIndex = selectedChartIndex,
+                                        onSelectIndex = { selectedChartIndex = it }
+                                    )
+                                }
+                                AnalyticsChartMode.TIME_OF_DAY -> {
+                                    TimeOfDaySpendChart(
+                                        buckets = summary.timeOfDayBuckets,
+                                        selectedIndex = selectedChartIndex,
+                                        onSelectIndex = { selectedChartIndex = it }
+                                    )
+                                }
+                                AnalyticsChartMode.DAY_OF_WEEK -> {
+                                    DayOfWeekSpendChart(
+                                        buckets = summary.dayOfWeekBuckets,
+                                        selectedIndex = selectedChartIndex,
+                                        onSelectIndex = { selectedChartIndex = it }
+                                    )
+                                }
+                                AnalyticsChartMode.CUMULATIVE -> {
+                                    CumulativeSpendLineChart(
+                                        points = summary.cumulativePoints,
+                                        selectedIndex = selectedChartIndex,
+                                        onSelectIndex = { selectedChartIndex = it }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -304,6 +374,20 @@ fun AnalyticsScreen(
                         }
                     }
                 } else {
+                    // Spending Velocity, Projection & Habits Card
+                    val velocity = summary.velocityMetrics
+                    if (velocity != null) {
+                        item {
+                            VelocityAndInsightsCard(
+                                velocity = velocity,
+                                period = controlState.period,
+                                isCurrentPeriod = controlState.periodOffset == 0,
+                                overallBudget = overallBudget
+                            )
+                        }
+                    }
+
+                    // Category Breakdown
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -385,6 +469,7 @@ fun AnalyticsScreen(
                         }
                     }
 
+                    // Payment Methods Breakdown
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -408,10 +493,368 @@ fun AnalyticsScreen(
                             }
                         }
                     }
+
+                    // Top Merchants Leaderboard
+                    if (summary.topMerchants.isNotEmpty()) {
+                        item {
+                            TopMerchantsCard(merchants = summary.topMerchants)
+                        }
+                    }
+
+                    // Largest Individual Expenses
+                    if (summary.largestExpenses.isNotEmpty()) {
+                        item {
+                            LargestExpensesCard(
+                                expenses = summary.largestExpenses,
+                                onShowVerifiedInfo = { verifiedInfoExpense = it }
+                            )
+                        }
+                    }
                 }
             }
 
             item { Spacer(modifier = Modifier.height(72.dp)) }
+        }
+    }
+
+    val infoExpense = verifiedInfoExpense
+    if (infoExpense != null) {
+        VerifiedExpenseInfoDialog(
+            expense = infoExpense,
+            onDismiss = { verifiedInfoExpense = null }
+        )
+    }
+}
+
+@Composable
+private fun VelocityAndInsightsCard(
+    velocity: SpendingVelocityMetrics,
+    period: AnalyticsPeriod,
+    isCurrentPeriod: Boolean,
+    overallBudget: BudgetEvaluation?
+) {
+    val safeDailyAllowance = remember(overallBudget, isCurrentPeriod) {
+        if (overallBudget == null || !isCurrentPeriod) return@remember null
+        val cal = Calendar.getInstance()
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val currentDay = cal.get(Calendar.DAY_OF_MONTH)
+        val remainingDays = (maxDay - currentDay + 1).coerceAtLeast(1)
+        val remainingBudget = (overallBudget.limit - overallBudget.spent).coerceAtLeast(0.0)
+        remainingBudget / remainingDays.toDouble()
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("velocity_insights_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Insights,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Spending Velocity & Habits",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isCurrentPeriod) "Projected ${period.label}" else "Daily Velocity",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = Formatters.formatInr(
+                                if (isCurrentPeriod) velocity.projectedPeriodTotal else velocity.dailyAverage
+                            ),
+                            style = TabularAmountTitle,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${Formatters.formatInr(velocity.dailyAverage)}/day pace",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (safeDailyAllowance != null) "Safe Daily Allowance" else "Active Spend Days",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (safeDailyAllowance != null) {
+                                "${Formatters.formatInr(safeDailyAllowance)}/day"
+                            } else {
+                                "${velocity.activeDaysCount} / ${velocity.totalDaysInPeriod} days"
+                            },
+                            style = TabularAmountTitle,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (safeDailyAllowance != null) {
+                                "To stay within budget"
+                            } else {
+                                "Weekend share: ${velocity.weekendSharePercent.toInt()}%"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (velocity.peakDayLabel != null || velocity.peakTimeSlotLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Peak day: ${velocity.peakDayLabel ?: "—"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Peak time: ${velocity.peakTimeSlotLabel ?: "—"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopMerchantsCard(
+    merchants: List<MerchantSpendItem>
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("top_merchants_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Storefront,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Top Merchants & Payees",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            merchants.forEachIndexed { index, item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(item.primaryCategory.color.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "#${index + 1}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = item.primaryCategory.color
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = item.merchantName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${item.count} txn${if (item.count == 1) "" else "s"} • ${item.primaryCategory.shortName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = Formatters.formatInr(item.amount),
+                            style = TabularAmountSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${item.sharePercent.toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LargestExpensesCard(
+    expenses: List<Expense>,
+    onShowVerifiedInfo: (Expense) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("largest_expenses_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ReceiptLong,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Largest Single Expenses",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            expenses.forEach { expense ->
+                val cat = expense.resolvedCategory()
+                val src = expense.resolvedPaymentSource()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cat.color.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = cat.icon,
+                                contentDescription = null,
+                                tint = cat.color,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = expense.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${src.shortLabel} • ${Formatters.formatShortDate(expense.occurredAt)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (expense.isAutoDetectedVerified()) {
+                                    VerifiedExpenseBadge(
+                                        onClickInfo = { onShowVerifiedInfo(expense) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = Formatters.formatInr(expense.amount),
+                        style = TabularAmountSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
         }
     }
 }
